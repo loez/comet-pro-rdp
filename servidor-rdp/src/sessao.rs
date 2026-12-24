@@ -20,10 +20,20 @@ use tracing::{debug, info, warn};
 use crate::comum::Dimensoes;
 use crate::video::{FluxoVideo, FonteVideo, Quadro};
 
-/// Quadros enviados e ainda sem confirmação (cerca de 100 ms a 60 fps).
+/// Janela mínima de quadros sem confirmação (cerca de 100 ms a 60 fps).
 const EM_VOO: u32 = 6;
-/// Quadros à espera da janela antes de desistir e ressincronizar.
-const FILA_MAXIMA: usize = 30;
+/// Teto da janela: 60 fps com pouco mais de 350 ms de ida e volta.
+const EM_VOO_MAXIMO: u32 = 30;
+/// Teto em bytes da janela, acima do mínimo.
+const BYTES_EM_VOO: usize = 1536 * 1024;
+/// Taxa da fonte usada para dimensionar a janela.
+const FPS_ALVO: f32 = 60.0;
+/// Espera máxima de um quadro na fila antes de desistir e ressincronizar.
+const IDADE_MAXIMA: Duration = Duration::from_millis(500);
+/// Um IDR já pedido vale mais: descartá-lo só leva a pedir outro.
+const IDADE_MAXIMA_IDR: Duration = Duration::from_secs(2);
+/// Só protege a memória, caso a fonte dispare.
+const FILA_MAXIMA: usize = 120;
 /// Sem confirmação por este tempo, o cliente é considerado morto.
 const SEM_RESPOSTA: Duration = Duration::from_secs(10);
 /// Intervalo entre os resumos no log.
@@ -247,8 +257,51 @@ struct Envio {
     suprimido: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Quanto pode estar a caminho: o suficiente para não parar a 60 fps enquanto
+/// a confirmação vai e volta.
+///
+/// Usa o menor RTT da sessão, que não cresce com a fila que a própria janela
+/// cria num link saturado. Se o caminho ficar mais lento no meio da sessão, a
+/// janela continua pequena, como se o RTT fosse o antigo.
+#[derive(Default)]
+struct Janela {
+    rtt_minimo: Option<Duration>,
+    /// Tamanho dos últimos envios, o mais novo no fim.
+    tamanhos: VecDeque<usize>,
+}
+
+impl Janela {
+    fn observar(&mut self, rtt: Duration) {
+        self.rtt_minimo = Some(self.rtt_minimo.map_or(rtt, |m| m.min(rtt)));
+    }
+
+    fn quadros(&self) -> u32 {
+        let Some(rtt) = self.rtt_minimo else { return EM_VOO };
+        // Um quarto de folga para a variação, mais dois.
+        let quadros = (rtt.as_secs_f32() * FPS_ALVO * 1.25).ceil() as u32 + 2;
+        quadros.clamp(EM_VOO, EM_VOO_MAXIMO)
+    }
+
+    fn enviado(&mut self, bytes: usize) {
+        if self.tamanhos.len() == EM_VOO_MAXIMO as usize {
+            self.tamanhos.pop_front();
+        }
+        self.tamanhos.push_back(bytes);
+    }
+
+    /// Cabe mais um, com `em_voo` quadros sem confirmação? A confirmação chega
+    /// em ordem, então eles são os últimos enviados.
+    fn cabe(&self, em_voo: u32) -> bool {
+        em_voo < EM_VOO
+            || (em_voo < self.quadros()
+                && self.tamanhos.iter().rev().take(em_voo as usize).sum::<usize>() < BYTES_EM_VOO)
+    }
+}
+
 struct Estado {
-    fila: VecDeque<Quadro>,
+    /// Quadros e o instante em que entraram.
+    fila: VecDeque<(Quadro, Instant)>,
+    janela: Janela,
     parametros: ParameterSets,
     superficie: Option<(u16, u16, u16)>,
     esperando_idr: bool,
@@ -257,7 +310,8 @@ struct Estado {
 }
 
 impl Estado {
-    fn enfileirar(&mut self, mut quadro: Quadro, pedir_idr: &crate::video::PedidoIdr) {
+    fn enfileirar(&mut self, mut quadro: Quadro, agora: Instant, pedir_idr: &crate::video::PedidoIdr) {
+        self.vencer(agora, pedir_idr);
         let unidade = AccessUnit::parse(&quadro.dados);
         self.parametros.update(&unidade);
         if self.esperando_idr {
@@ -277,7 +331,19 @@ impl Estado {
             self.ressincronizar(pedir_idr);
             return;
         }
-        self.fila.push_back(quadro);
+        self.fila.push_back((quadro, agora));
+    }
+
+    /// Desiste da fila se o quadro da frente esperou demais.
+    fn vencer(&mut self, agora: Instant, pedir_idr: &crate::video::PedidoIdr) {
+        let vencida = self.fila.front().is_some_and(|(quadro, entrada)| {
+            let maxima = if quadro.idr { IDADE_MAXIMA_IDR } else { IDADE_MAXIMA };
+            agora.saturating_duration_since(*entrada) > maxima
+        });
+        if vencida {
+            self.descartados += self.fila.len() as u64;
+            self.ressincronizar(pedir_idr);
+        }
     }
 
     fn ressincronizar(&mut self, pedir_idr: &crate::video::PedidoIdr) {
@@ -294,6 +360,7 @@ impl Envio {
         let inicio = Instant::now();
         let mut estado = Estado {
             fila: VecDeque::new(),
+            janela: Janela::default(),
             parametros: ParameterSets::default(),
             superficie: None,
             esperando_idr: true,
@@ -311,7 +378,7 @@ impl Envio {
                         if let Some(silencio) = estado.medidor.recebido(Instant::now()) {
                             info!(segundos = silencio.as_secs(), "os quadros voltaram");
                         }
-                        estado.enfileirar(quadro, &fluxo.idr);
+                        estado.enfileirar(quadro, Instant::now(), &fluxo.idr);
                         estado.medidor.fila_maxima = estado.medidor.fila_maxima.max(estado.fila.len());
                     }
                     None => {
@@ -350,6 +417,8 @@ impl Envio {
             fila = estado.fila.len(),
             fila_maxima = resumo.fila_maxima,
             em_voo,
+            janela = estado.janela.quadros(),
+            rtt_min_ms = estado.janela.rtt_minimo.map_or(0, |r| r.as_millis()),
             descartados = resumo.descartados,
             idrs = resumo.idrs,
             janela_minimizada = self.suprimido.load(Ordering::Relaxed),
@@ -385,8 +454,13 @@ impl Envio {
                 self.desconectar("cliente sem resposta");
                 return false;
             }
-            while let Some(quadro) = estado.fila.front() {
-                if servidor.should_backpressure() {
+            if let Some(rtt) = servidor.qoe_snapshot().filter(|q| q.total_rtt_samples > 0) {
+                estado.janela.observar(Duration::from_secs_f32(rtt.min_rtt_ms / 1000.0));
+            }
+            servidor.set_max_frames_in_flight(estado.janela.quadros());
+            estado.vencer(Instant::now(), &fluxo.idr);
+            while let Some((quadro, _)) = estado.fila.front() {
+                if servidor.should_backpressure() || !estado.janela.cabe(servidor.frames_in_flight()) {
                     break;
                 }
                 let (largura, altura) = (quadro.largura, quadro.altura);
@@ -413,6 +487,7 @@ impl Envio {
                 match servidor.try_send_avc420_frame(superficie, &quadro.dados, &regiao, tempo) {
                     Ok(_) => {
                         estado.medidor.enviado(quadro.dados.len(), quadro.idr);
+                        estado.janela.enviado(quadro.dados.len());
                         estado.fila.pop_front();
                     }
                     Err(erro) => {
@@ -451,6 +526,136 @@ impl Envio {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// O que a sessão faz, em tempo simulado: fonte a 60 fps, um enlace com
+    /// `ida_e_volta` e `banda` (bytes/s) e um cliente que confirma na hora.
+    fn simular(ida_e_volta: Duration, banda: Option<u64>, quadro: usize, adaptar: bool) -> Simulacao {
+        let inicio = Instant::now();
+        let ms = Duration::from_millis(1);
+        let mut estado = Estado {
+            fila: VecDeque::new(),
+            janela: Janela::default(),
+            parametros: ParameterSets::default(),
+            superficie: None,
+            esperando_idr: true,
+            descartados: 0,
+            medidor: Medidor::novo(inicio),
+        };
+        let pedido = crate::video::PedidoIdr::default();
+        pedido.pedir();
+        // (instante da confirmação, instante do envio)
+        let mut em_voo: VecDeque<(Instant, Instant)> = VecDeque::new();
+        let mut enlace_livre = inicio;
+        let mut saida = Simulacao::default();
+        for passo in 0..30_000u64 {
+            let agora = inicio + ms * passo as u32;
+            while let Some(&(confirmacao, envio)) = em_voo.front() {
+                if confirmacao > agora {
+                    break;
+                }
+                em_voo.pop_front();
+                if adaptar {
+                    estado.janela.observar(confirmacao - envio);
+                }
+            }
+            if passo * 60 / 1000 != (passo + 1) * 60 / 1000 {
+                let idr = pedido.tomar();
+                saida.idrs += u32::from(idr);
+                estado.enfileirar(Quadro { dados: vec![0; quadro], idr, largura: 1, altura: 1 }, agora, &pedido);
+            }
+            estado.vencer(agora, &pedido);
+            while estado.janela.cabe(em_voo.len() as u32) {
+                let Some((q, entrada)) = estado.fila.pop_front() else { break };
+                let transmissao = banda.map_or(Duration::ZERO, |b| Duration::from_secs_f64(q.dados.len() as f64 / b as f64));
+                enlace_livre = enlace_livre.max(agora) + transmissao;
+                em_voo.push_back((enlace_livre + ida_e_volta, agora));
+                estado.janela.enviado(q.dados.len());
+                saida.entregues += 1;
+                saida.atraso_maximo = saida.atraso_maximo.max(enlace_livre - entrada);
+            }
+        }
+        saida.fps = f64::from(saida.entregues) / 30.0;
+        saida.janela = estado.janela.quadros();
+        saida.descartados = estado.descartados;
+        saida
+    }
+
+    #[derive(Debug, Default)]
+    struct Simulacao {
+        entregues: u32,
+        fps: f64,
+        idrs: u32,
+        descartados: u64,
+        janela: u32,
+        /// Da fila até o último byte no enlace.
+        atraso_maximo: Duration,
+    }
+
+    #[test]
+    fn a_janela_acompanha_o_rtt() {
+        let ms = Duration::from_millis;
+        for rtt in [5, 50, 100, 150, 200, 300] {
+            let fixa = simular(ms(rtt), None, 20_000, false);
+            let adaptada = simular(ms(rtt), None, 20_000, true);
+            println!("rtt {rtt} ms\n  fixa     {fixa:?}\n  adaptada {adaptada:?}");
+            assert!(adaptada.fps > 59.0, "rtt {rtt}: {adaptada:?}");
+            assert_eq!((adaptada.idrs, adaptada.descartados), (1, 0), "rtt {rtt}");
+            if rtt > 100 {
+                // O problema: 6 quadros por ida e volta, com descarte e IDR em ciclo.
+                assert!(fixa.fps < 6000.0 / rtt as f64 + 1.0 && fixa.idrs > 10, "rtt {rtt}: {fixa:?}");
+            }
+        }
+        assert_eq!(simular(ms(5), None, 20_000, true).janela, EM_VOO);
+    }
+
+    #[test]
+    fn enlace_saturado_nao_infla_a_janela_nem_o_atraso() {
+        // 10 Mbit/s de vídeo num enlace de 5 Mbit/s.
+        let s = simular(Duration::from_millis(20), Some(625_000), 20_833, true);
+        println!("{s:?}");
+        assert!(s.janela <= EM_VOO + 1, "{s:?}");
+        assert!(s.atraso_maximo < Duration::from_millis(800), "{s:?}");
+    }
+
+    #[test]
+    fn a_janela_tem_teto_em_bytes() {
+        let mut janela = Janela::default();
+        janela.observar(Duration::from_secs(1));
+        assert_eq!(janela.quadros(), EM_VOO_MAXIMO);
+        for _ in 0..40 {
+            janela.enviado(200 * 1024);
+        }
+        // Abaixo do mínimo de quadros, os bytes não seguram.
+        assert!(janela.cabe(EM_VOO - 1));
+        assert!(janela.cabe(7));
+        assert!(!janela.cabe(8));
+    }
+
+    #[test]
+    fn fila_vence_pela_idade() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let pedido = crate::video::PedidoIdr::default();
+        let mut estado = Estado {
+            fila: VecDeque::new(),
+            janela: Janela::default(),
+            parametros: ParameterSets::default(),
+            superficie: None,
+            esperando_idr: true,
+            descartados: 0,
+            medidor: Medidor::novo(t),
+        };
+        let quadro = |idr| Quadro { dados: Vec::new(), idr, largura: 1, altura: 1 };
+        estado.enfileirar(quadro(true), t, &pedido);
+        estado.vencer(t + ms(1900), &pedido);
+        assert_eq!(estado.fila.len(), 1, "um IDR espera mais");
+        estado.fila.clear();
+        estado.enfileirar(quadro(false), t, &pedido);
+        estado.vencer(t + ms(500), &pedido);
+        assert_eq!(estado.fila.len(), 1);
+        estado.enfileirar(quadro(false), t + ms(501), &pedido);
+        assert!(estado.fila.is_empty() && estado.esperando_idr && pedido.tomar());
+        assert_eq!(estado.descartados, 2);
+    }
 
     #[tokio::test]
     async fn panico_no_envio_desconecta_o_cliente() {
