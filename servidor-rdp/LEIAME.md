@@ -38,7 +38,23 @@ Os comandos foram testados no macOS. No Linux e no Windows (dentro do WSL, com
 os arquivos fora de `/mnt/c`) os scripts devem funcionar, mas isso não foi
 testado com um aparelho real.
 
+## Atualizar
+
+```sh
+./deploy/instalar.sh --atualizar <ip-do-comet>
+```
+
+Troca só o programa e o `S99rdp`; configuração e senhas ficam como estão, e a
+versão anterior volta se a nova não subir. Sem instalação no aparelho, avisa e
+não muda nada.
+
+**Uma atualização de firmware do Comet pode apagar a instalação** (e a chave
+SSH). Depois dela, confira com `S99rdp status` (veja o diagnóstico abaixo) e, se
+preciso, instale de novo.
+
 ## Desinstalar
+
+No pacote de uma Release e na pasta `servidor-rdp/` do código:
 
 ```sh
 ./deploy/desinstalar.sh --simular <ip-do-comet>        # só mostra o que faria

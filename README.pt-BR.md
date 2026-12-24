@@ -127,6 +127,25 @@ descritos abaixo.
 
 Rodar o instalador de novo substitui o programa e a configuração.
 
+## Atualização
+
+Para receber uma versão nova sem digitar senhas nem perder os ajustes:
+
+```sh
+./deploy/instalar.sh --atualizar <ip-do-comet>               # no pacote da Release nova
+./servidor-rdp/deploy/instalar.sh --atualizar <ip-do-comet>  # a partir do código
+```
+
+Troca só o programa e o script de partida; a configuração e as senhas ficam como
+estão. Se a versão nova não subir, a anterior é restaurada. Se não houver
+instalação no aparelho, avisa e não muda nada. `--help` lista as opções.
+
+> [!IMPORTANT]
+> **Uma atualização de firmware do Comet pode apagar a instalação** (e a sua chave
+> SSH). Depois de atualizar o firmware, confira o serviço (veja
+> [Diagnóstico](#diagnóstico)). Se ele tiver sumido, rode o instalador de novo;
+> o `--atualizar` só funciona se a configuração tiver sobrevivido.
+
 ## Uso
 
 ### Modos de login
@@ -239,12 +258,17 @@ shasum -a 256 *.img *.tar.gz > SHA256SUMS
 
 ## Desinstalar
 
+Na pasta do pacote da Release:
+
 ```sh
-./servidor-rdp/deploy/desinstalar.sh --simular <ip-do-comet>        # só mostra
-./servidor-rdp/deploy/desinstalar.sh <ip-do-comet>                  # pergunta e remove
-./servidor-rdp/deploy/desinstalar.sh --sim <ip-do-comet>            # sem perguntar
-./servidor-rdp/deploy/desinstalar.sh --remover-chave <ip-do-comet>  # tira também a sua chave SSH
+./deploy/desinstalar.sh --simular <ip-do-comet>        # só mostra
+./deploy/desinstalar.sh <ip-do-comet>                  # pergunta e remove
+./deploy/desinstalar.sh --sim <ip-do-comet>            # sem perguntar
+./deploy/desinstalar.sh --remover-chave <ip-do-comet>  # tira também a sua chave SSH
 ```
+
+A partir do código, o script é `./servidor-rdp/deploy/desinstalar.sh`, com as
+mesmas opções.
 
 Encerra o servidor, remove do Comet o que este projeto criou (programa,
 configuração, senhas, certificado, script de início automático, regras de
@@ -258,7 +282,7 @@ Não é desfeito: os ajustes do `kvmd` feitos a cada conexão (modo do mouse, v�
 WebRTC, bitrate; reinicie o Comet e ajuste na interface Web, sendo 2000 kbps o
 bitrate de fábrica), o EDID que você tiver escolhido e o layout de teclado do
 computador controlado. Detalhes:
-[servidor-rdp/LEIAME.md](servidor-rdp/LEIAME.md#desinstalar).
+[servidor-rdp/LEIAME.md](https://github.com/loez/comet-pro-rdp/blob/main/servidor-rdp/LEIAME.md#desinstalar).
 
 ## Segurança
 
@@ -286,7 +310,7 @@ computador controlado. Detalhes:
 
 ## Desenvolvimento
 
-O código está em [`servidor-rdp/`](servidor-rdp/) (Rust). Dá para rodar no macOS
+O código está em [`servidor-rdp/`](https://github.com/loez/comet-pro-rdp/tree/main/servidor-rdp) (Rust). Dá para rodar no macOS
 sem um Comet; é preciso ter `ffmpeg` (com libx264) e `python3`.
 
 ```sh

@@ -127,6 +127,26 @@ Back up the device first. Arguments and password prompts are the same as below.
 
 Running the installer again replaces the program and the configuration.
 
+## Updating
+
+To get a new version without typing passwords or losing your settings:
+
+```sh
+./deploy/instalar.sh --atualizar <comet-ip>               # from the new release package
+./servidor-rdp/deploy/instalar.sh --atualizar <comet-ip>  # from the source tree
+```
+
+It replaces only the program and the startup script; the configuration and the
+passwords stay as they are. If the new version does not start, the previous one
+is restored. If there is no installation on the device, it says so and changes
+nothing. `--help` lists the options.
+
+> [!IMPORTANT]
+> **A firmware update of the Comet may erase the installation** (and your SSH
+> key). After updating the firmware, check the service (see
+> [Troubleshooting](#troubleshooting)). If it is gone, run the installer again;
+> `--atualizar` only works if the configuration survived.
+
 ## Usage
 
 ### Login modes
@@ -239,12 +259,17 @@ shasum -a 256 *.img *.tar.gz > SHA256SUMS
 
 ## Uninstall
 
+From the folder of the release package:
+
 ```sh
-./servidor-rdp/deploy/desinstalar.sh --simular <comet-ip>        # dry run
-./servidor-rdp/deploy/desinstalar.sh <comet-ip>                  # asks, then removes
-./servidor-rdp/deploy/desinstalar.sh --sim <comet-ip>            # does not ask
-./servidor-rdp/deploy/desinstalar.sh --remover-chave <comet-ip>  # also removes your SSH key
+./deploy/desinstalar.sh --simular <comet-ip>        # dry run
+./deploy/desinstalar.sh <comet-ip>                  # asks, then removes
+./deploy/desinstalar.sh --sim <comet-ip>            # does not ask
+./deploy/desinstalar.sh --remover-chave <comet-ip>  # also removes your SSH key
 ```
+
+From the source tree, the script is `./servidor-rdp/deploy/desinstalar.sh`, with
+the same options.
 
 It stops the server, removes what this project created on the Comet (program,
 configuration, passwords, certificate, autostart script, firewall rules,
@@ -258,7 +283,7 @@ Not reverted: `kvmd` settings changed on each connection (mouse mode, WebRTC
 video, bitrate; reboot the Comet and set them in the web interface, factory
 bitrate being 2000 kbps), any EDID you chose, and the keyboard layout of the
 controlled computer. Details (in Portuguese):
-[servidor-rdp/LEIAME.md](servidor-rdp/LEIAME.md#desinstalar).
+[servidor-rdp/LEIAME.md](https://github.com/loez/comet-pro-rdp/blob/main/servidor-rdp/LEIAME.md#desinstalar).
 
 ## Security
 
@@ -286,7 +311,7 @@ controlled computer. Details (in Portuguese):
 
 ## Development
 
-The source is in [`servidor-rdp/`](servidor-rdp/) (Rust). Comments, messages and
+The source is in [`servidor-rdp/`](https://github.com/loez/comet-pro-rdp/tree/main/servidor-rdp) (Rust). Comments, messages and
 script options are in Portuguese. You can run it on macOS without a Comet; this
 needs `ffmpeg` (with libx264) and `python3`.
 
