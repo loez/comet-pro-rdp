@@ -1,5 +1,5 @@
-//! Tabelas e conversões puras: scancode do RDP para evdev, caracteres no
-//! teclado ABNT2, coordenadas e mensagens binárias do `/ws` do kvmd.
+//! Tabelas e conversões puras: scancode do RDP para evdev, caracteres nos
+//! teclados ABNT2 e US-Internacional, coordenadas e mensagens binárias do `/ws` do kvmd.
 
 pub const LCTRL: u16 = 29;
 pub const LSHIFT: u16 = 42;
@@ -72,7 +72,7 @@ pub fn evdev(codigo: u8, estendido: bool) -> Option<u16> {
     })
 }
 
-/// Um toque de tecla no layout ABNT2 do computador controlado.
+/// Um toque de tecla no computador controlado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toque {
     pub codigo: u16,
@@ -186,7 +186,7 @@ fn simples(c: char) -> Option<Toque> {
     })
 }
 
-/// Toques que produzem `c`, inclusive com tecla morta. `None` se não houver.
+/// Toques que produzem `c` no ABNT2, inclusive com tecla morta. `None` se não houver.
 pub fn toques(c: char) -> Option<Vec<Toque>> {
     if let Some(toque) = simples(c) {
         return Some(vec![toque]);
@@ -213,6 +213,61 @@ pub fn toques(c: char) -> Option<Vec<Toque>> {
     grupos.iter().find_map(|(morta, acentuadas, bases)| {
         let posicao = acentuadas.chars().position(|x| x == c)?;
         Some(vec![*morta, simples(bases.chars().nth(posicao)?)?])
+    })
+}
+
+/// (sem shift, com shift, código) das teclas de símbolo e dígito do teclado
+/// "Estados Unidos (Internacional)" do Windows (KBDUSX).
+const SIMBOLOS_US: [(char, char, u16); 21] = [
+    ('`', '~', 41),
+    ('1', '!', 2),
+    ('2', '@', 3),
+    ('3', '#', 4),
+    ('4', '$', 5),
+    ('5', '%', 6),
+    ('6', '^', 7),
+    ('7', '&', 8),
+    ('8', '*', 9),
+    ('9', '(', 10),
+    ('0', ')', 11),
+    ('-', '_', 12),
+    ('=', '+', 13),
+    ('[', '{', 26),
+    (']', '}', 27),
+    (';', ':', 39),
+    ('\'', '"', 40),
+    ('\\', '|', 43),
+    (',', '<', 51),
+    ('.', '>', 52),
+    ('/', '?', 53),
+];
+
+/// Toque da tecla que no US-Internacional leva `c`. Para `'` `"` `` ` `` `~`
+/// `^` é só a tecla morta: quem chama decide o que vem depois.
+pub fn tecla_us(c: char) -> Option<Toque> {
+    // Níveis de AltGr do KBDUSX.
+    let (codigo, shift) = match c {
+        '€' => (6, false),
+        '¿' => (53, false),
+        '°' => (39, true),
+        '§' => (31, true),
+        _ => {
+            if c.is_ascii_alphabetic() || matches!(c, ' ' | '\n' | '\r' | '\t' | '\u{8}') {
+                return simples(c);
+            }
+            return SIMBOLOS_US.iter().find_map(|&(a, b, codigo)| {
+                if c == a {
+                    Some(liso(codigo))
+                } else {
+                    (c == b).then(|| com_shift(codigo))
+                }
+            });
+        }
+    };
+    Some(Toque {
+        codigo,
+        shift,
+        altgr: true,
     })
 }
 

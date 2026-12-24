@@ -34,7 +34,7 @@ pub struct Pontas {
 
 /// Sem socket: só registra o que seria enviado.
 pub async fn registrar(kvmd: Kvmd, mut pontas: Pontas) {
-    let mut conversor = Conversor::novo(kvmd.opcoes().rolagem);
+    let mut conversor = Conversor::novo(kvmd.opcoes().rolagem, kvmd.opcoes().teclado);
     loop {
         tokio::select! {
             biased;
@@ -102,7 +102,7 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
         }
     });
 
-    let mut conversor = Conversor::novo(kvmd.opcoes().rolagem);
+    let mut conversor = Conversor::novo(kvmd.opcoes().rolagem, kvmd.opcoes().teclado);
     let mut lote = Vec::new();
     let queda = loop {
         let resultado = tokio::select! {

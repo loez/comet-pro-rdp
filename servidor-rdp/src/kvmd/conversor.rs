@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
 use tracing::debug;
 
+use super::Teclado;
 use super::teclas::{self, Toque};
 
 #[derive(Debug)]
@@ -41,6 +42,8 @@ struct Leds {
 
 pub struct Conversor {
     rolagem: u8,
+    /// Layout do computador controlado.
+    layout: Teclado,
     teclas: BTreeSet<u16>,
     botoes: BTreeSet<u16>,
     /// Teclas enviadas como outra (Ctrl+Alt+End vira Delete).
@@ -58,9 +61,10 @@ pub struct Conversor {
 }
 
 impl Conversor {
-    pub fn novo(rolagem: u8) -> Self {
+    pub fn novo(rolagem: u8, layout: Teclado) -> Self {
         Self {
             rolagem,
+            layout,
             teclas: BTreeSet::new(),
             botoes: BTreeSet::new(),
             trocadas: BTreeMap::new(),
@@ -227,14 +231,14 @@ impl Conversor {
         }
     }
 
-    /// Texto vindo de teclado virtual: digitado no layout ABNT2 do alvo.
+    /// Texto vindo de teclado virtual: digitado no layout do alvo.
     fn unicode(&mut self, unidade: u16) {
         // Metades de par substituto não têm tecla; `from_u32` as rejeita.
         let Some(caractere) = char::from_u32(u32::from(unidade)) else {
             return;
         };
-        let Some(toques) = teclas::toques(caractere) else {
-            debug!("caractere sem tecla no ABNT2");
+        let Some(toques) = self.layout.toques(caractere) else {
+            debug!("caractere sem tecla no layout");
             return;
         };
         // Só o que mudaria o caractere é solto por um instante: Shift e AltGr
@@ -256,7 +260,9 @@ impl Conversor {
         } in toques
         {
             // Com CapsLock, o alvo inverte o shift das letras.
-            let letra = !altgr && matches!(codigo, 16..=25 | 30..=39 | 44..=50);
+            // O código 39 é o `ç` no ABNT2, mas o `;` no US.
+            let letra = !altgr
+                && (matches!(codigo, 16..=25 | 30..=38 | 44..=50) || (codigo == 39 && self.layout == Teclado::Abnt2));
             shift ^= caps && letra;
             let modificadores = [(shift, teclas::LSHIFT), (altgr, teclas::ALTGR)];
             for (usar, m) in modificadores {
@@ -371,7 +377,7 @@ mod testes {
 
     #[test]
     fn repeticao_nao_passa() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         assert_eq!(k(&mut c, 0x1E, false, true), m(&[(30, true)]));
         assert_eq!(k(&mut c, 0x1E, false, true), vec![]);
         assert_eq!(k(&mut c, 0x1E, false, false), m(&[(30, false)]));
@@ -380,7 +386,7 @@ mod testes {
 
     #[test]
     fn pause_nao_vaza_ctrl_nem_numlock() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         let mut saida = Vec::new();
         for evento in [
             KeyboardEvent::Pressed {
@@ -413,7 +419,7 @@ mod testes {
 
     #[test]
     fn atalho_de_colar_solta_os_modificadores() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         k(&mut c, 0x1D, false, true);
         k(&mut c, 0x38, false, true);
         let mut esperado = m(&[(29, false), (56, false)]);
@@ -428,7 +434,7 @@ mod testes {
 
     #[test]
     fn ctrl_alt_end_vira_delete() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         k(&mut c, 0x1D, false, true);
         k(&mut c, 0x38, false, true);
         assert_eq!(k(&mut c, 0x4F, true, true), m(&[(111, true)]));
@@ -437,7 +443,7 @@ mod testes {
 
     #[test]
     fn sincronismo_solta_tudo_e_ajusta_travas() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         k(&mut c, 0x2A, false, true);
         // LEDs ainda desconhecidos: só solta e guarda o desejo.
         assert_eq!(sinc(&mut c, 0x4), m(&[(42, false)]));
@@ -448,7 +454,7 @@ mod testes {
 
     #[test]
     fn unicode_com_tecla_morta_e_capslock() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         let u =
             |c: &mut Conversor, ch: char| c.converter(Evento::Teclado(KeyboardEvent::UnicodePressed(ch as u16)), TELA);
         assert_eq!(u(&mut c, 'ã'), m(&[(40, true), (40, false), (30, true), (30, false)]));
@@ -463,15 +469,41 @@ mod testes {
     }
 
     #[test]
+    fn unicode_no_us_internacional() {
+        let mut c = Conversor::novo(4, Teclado::UsInternacional);
+        let u =
+            |c: &mut Conversor, ch: char| c.converter(Evento::Teclado(KeyboardEvent::UnicodePressed(ch as u16)), TELA);
+        assert_eq!(
+            u(&mut c, 'ã'),
+            m(&[(42, true), (41, true), (41, false), (42, false), (30, true), (30, false)])
+        );
+        assert_eq!(u(&mut c, '\''), m(&[(40, true), (40, false), (57, true), (57, false)]));
+        // CapsLock inverte as letras, inclusive depois da tecla morta, mas não o `;`.
+        c.leds(true, false);
+        assert_eq!(u(&mut c, ';'), m(&[(39, true), (39, false)]));
+        assert_eq!(
+            u(&mut c, 'é'),
+            m(&[(40, true), (40, false), (42, true), (18, true), (18, false), (42, false)])
+        );
+        // O Shift preso pelo usuário é solto durante o caractere.
+        c.leds(false, false);
+        k(&mut c, 0x2A, false, true);
+        assert_eq!(
+            u(&mut c, '€'),
+            m(&[(42, false), (100, true), (6, true), (6, false), (100, false), (42, true)])
+        );
+    }
+
+    #[test]
     fn roda_da_entrada_avancada_vem_em_ponto_fixo() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         let um_clique = MouseEvent::Scroll { x: 0, y: -120 * 0x1_0000 };
         assert_eq!(c.converter(Evento::Rato(um_clique), TELA), m(&[]).into_iter().chain([Saida::Mensagem(msg_roda(0, -4))]).collect::<Vec<_>>());
     }
 
     #[test]
     fn roda_acumula_fracoes() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         let r = |c: &mut Conversor, value| c.converter(Evento::Rato(MouseEvent::VerticalScroll { value }), TELA);
         assert_eq!(r(&mut c, 60), vec![]);
         assert_eq!(r(&mut c, 60), vec![Saida::Mensagem(msg_roda(0, 4))]);
@@ -481,7 +513,7 @@ mod testes {
 
     #[test]
     fn botao_leva_a_posicao() {
-        let mut c = Conversor::novo(4);
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
         let e = MouseEvent::Button {
             x: 0,
             y: 1079,
