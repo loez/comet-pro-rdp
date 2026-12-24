@@ -362,3 +362,34 @@ async fn texto_copiado_e_digitado_no_atalho_e_queda_desconecta() {
         .unwrap();
     assert!(matches!(evento, Some(ServerEvent::Disconnect(_))));
 }
+
+#[tokio::test]
+async fn uma_colagem_por_vez_e_o_atalho_de_novo_cancela() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd();
+    let mut fabrica = servidor_rdp::area::fabrica(kvmd.clone()).unwrap();
+    let (remetente, _eventos) = tokio::sync::mpsc::unbounded_channel();
+    fabrica.set_sender(remetente);
+    let mut area = fabrica.build_cliprdr_backend();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    area.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+    area.on_format_data_response(FormatDataResponse::new_unicode_string("demorado"));
+
+    let atalho = || {
+        tecla(&kvmd, 0x1D, false, true);
+        tecla(&kvmd, 0x38, false, true);
+        tecla(&kvmd, 0x52, true, true);
+        tecla(&kvmd, 0x52, true, false);
+    };
+    atalho();
+    falso.esperar("print", 1).await;
+    atalho();
+    falso.esperar("print_cancelado", 1).await;
+    assert_eq!(falso.de_tipo("print").len(), 1);
+
+    // Depois de cancelada, o atalho volta a colar.
+    atalho();
+    falso.esperar("print", 2).await;
+    kvmd.sair().await;
+    falso.esperar("print_cancelado", 2).await;
+}

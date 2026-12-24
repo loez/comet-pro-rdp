@@ -1,8 +1,8 @@
 //! Área de transferência do cliente, digitada no computador controlado.
 //!
 //! Só do cliente para o alvo: o texto copiado fica guardado e é digitado
-//! quando o usuário aperta Ctrl+Alt+Insert
-//! (ou Ctrl+Alt+Shift+V).
+//! quando o usuário aperta Ctrl+Alt+Insert (ou Ctrl+Alt+Shift+V). Apertar de
+//! novo durante a digitação a cancela.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -14,7 +14,8 @@ use ironrdp_cliprdr::pdu::{
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_server::{CliprdrServerFactory, ServerEvent, ServerEventSender};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, warn};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
 
 use crate::kvmd::Kvmd;
 
@@ -37,17 +38,26 @@ struct Fabrica {
 pub fn fabrica(kvmd: Kvmd) -> Option<Box<dyn CliprdrServerFactory>> {
     let texto = Texto::default();
     let (guardado, destino) = (Arc::clone(&texto), kvmd.clone());
+    // A colagem em curso. Abortar a tarefa fecha o pedido HTTP, e o kvmd para
+    // de digitar.
+    let colagem = Mutex::new(None::<JoinHandle<()>>);
     kvmd.ao_pedir_colagem(Arc::new(move || {
+        let mut colagem = travar(&colagem);
+        if let Some(anterior) = colagem.take().filter(|t| !t.is_finished()) {
+            anterior.abort();
+            info!("colagem cancelada");
+            return;
+        }
         let Some(texto) = travar(&guardado).clone() else {
             debug!("atalho de colar sem texto copiado");
             return;
         };
         let destino = destino.clone();
-        tokio::spawn(async move {
+        *colagem = Some(tokio::spawn(async move {
             if let Err(erro) = destino.digitar(&texto).await {
                 warn!(erro = %format_args!("{erro:#}"), "falha ao digitar o texto copiado");
             }
-        });
+        }));
     }));
     Some(Box::new(Fabrica {
         kvmd,
@@ -90,6 +100,25 @@ struct Recebimento {
     /// Pedidos sem resposta; só a resposta do mais novo vale.
     pendentes: u32,
     ha_texto: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Recusa {
+    Grande,
+    Invalido,
+}
+
+fn ler_texto(resposta: &FormatDataResponse<'_>) -> Result<String, Recusa> {
+    // UTF-16 ocupa no máximo o dobro do limite em UTF-8.
+    if resposta.data().len() > 2 * TEXTO_MAXIMO + 2 {
+        return Err(Recusa::Grande);
+    }
+    let texto = resposta.to_unicode_string().map_err(|_| Recusa::Invalido)?;
+    let texto = texto.trim_end_matches('\0');
+    if texto.len() > TEXTO_MAXIMO {
+        return Err(Recusa::Grande);
+    }
+    Ok(texto.to_owned())
 }
 
 /// Nunca mostra o texto copiado.
@@ -146,19 +175,10 @@ impl CliprdrBackend for Recebimento {
         if self.pendentes != 0 || !self.ha_texto || resposta.is_error() {
             return;
         }
-        // UTF-16 ocupa no máximo o dobro do limite em UTF-8.
-        let texto = (resposta.data().len() <= 2 * TEXTO_MAXIMO + 2)
-            .then(|| resposta.to_unicode_string().ok())
-            .flatten()
-            .map(|t| t.trim_end_matches('\0').to_owned());
-        match texto {
-            Some(texto) if texto.len() <= TEXTO_MAXIMO => {
-                *travar(&self.texto) = (!texto.is_empty()).then_some(texto);
-            }
-            _ => warn!(
-                limite = TEXTO_MAXIMO,
-                "texto copiado grande demais ou inválido: ignorado"
-            ),
+        match ler_texto(&resposta) {
+            Ok(texto) => *travar(&self.texto) = (!texto.is_empty()).then_some(texto),
+            Err(Recusa::Grande) => warn!(limite = TEXTO_MAXIMO, "texto copiado passa do limite: ignorado por inteiro"),
+            Err(Recusa::Invalido) => warn!("texto copiado inválido: ignorado"),
         }
     }
 
@@ -169,4 +189,20 @@ impl CliprdrBackend for Recebimento {
     fn on_lock(&mut self, _data_id: LockDataId) {}
 
     fn on_unlock(&mut self, _data_id: LockDataId) {}
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn limite_do_texto() {
+        let ler = |texto: &str| ler_texto(&FormatDataResponse::new_unicode_string(texto));
+        let no_limite = "a".repeat(TEXTO_MAXIMO);
+        assert_eq!(ler(&no_limite), Ok(no_limite.clone()));
+        assert_eq!(ler(&(no_limite + "a")), Err(Recusa::Grande));
+        // Cabe em UTF-16, mas passa do limite em UTF-8.
+        assert_eq!(ler(&"€".repeat(TEXTO_MAXIMO / 2)), Err(Recusa::Grande));
+        assert_eq!(ler(&"a".repeat(3 * TEXTO_MAXIMO)), Err(Recusa::Grande));
+    }
 }
