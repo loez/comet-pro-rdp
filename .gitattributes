@@ -1,0 +1,4 @@
+# Os scripts rodam no sh do Comet e do computador: CRLF os quebraria.
+* text=auto eol=lf
+# Cópia de terceiros: fica byte a byte como veio.
+servidor-rdp/vendor/** -text

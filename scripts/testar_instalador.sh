@@ -29,10 +29,12 @@ printf '#!/bin/sh\nexit 1\n' >"$T/bin/iptables"
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH"
 
+soma() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@"; else sha256sum "$@"; fi; }
+
 # $1 = corpo do servidor falso
 empacotar() {
     printf '#!/bin/sh\n%s\n' "$1" >"$T/pkg/deploy/pacote/servidor-rdp"
-    (cd "$T/pkg/deploy/pacote" && shasum -a 256 servidor-rdp S99rdp remoto.sh >SHA256SUMS)
+    (cd "$T/pkg/deploy/pacote" && soma servidor-rdp S99rdp remoto.sh >SHA256SUMS)
 }
 bom() {
     empacotar "# versao $1
@@ -87,7 +89,7 @@ echo "# ajuste meu" >>"$RDP_CONF/config"
 cp -R "$RDP_CONF" "$T/conf.antes"
 bom 3
 echo "# partida nova" >>"$T/pkg/deploy/pacote/S99rdp"
-(cd "$T/pkg/deploy/pacote" && shasum -a 256 servidor-rdp S99rdp remoto.sh >SHA256SUMS)
+(cd "$T/pkg/deploy/pacote" && soma servidor-rdp S99rdp remoto.sh >SHA256SUMS)
 atualizar || falhou "atualização"
 grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "a atualização não trocou o binário"
 grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "a atualização não trocou o S99rdp"
@@ -95,7 +97,7 @@ diff -r "$T/conf.antes" "$RDP_CONF" || falhou "a atualização mexeu na configur
 
 empacotar 'exit 1'
 echo "exit 1" >"$T/pkg/deploy/pacote/S99rdp"
-(cd "$T/pkg/deploy/pacote" && shasum -a 256 servidor-rdp S99rdp remoto.sh >SHA256SUMS)
+(cd "$T/pkg/deploy/pacote" && soma servidor-rdp S99rdp remoto.sh >SHA256SUMS)
 if atualizar; then falhou "uma atualização que não sobe foi aceita"; fi
 grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "a versão anterior não voltou na atualização"
 grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "o S99rdp anterior não voltou"

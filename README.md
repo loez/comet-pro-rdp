@@ -59,9 +59,18 @@ that does not is disconnected.
 
 **On the computer that installs** (tested on macOS only)
 
-- Rust 1.94 or newer via `rustup`, with the `aarch64-unknown-linux-musl` target.
-- `zig` and `cargo-zigbuild`.
-- `ssh` and `scp`.
+- `ssh` and `scp` (the installer uses `scp -O`, available in recent OpenSSH).
+- `shasum` or `sha256sum`.
+- Only when installing from source: Rust 1.94 or newer via `rustup`, with the
+  `aarch64-unknown-linux-musl` target, plus `zig` and `cargo-zigbuild`.
+
+**Linux and Windows:** the scripts are meant to work on Linux and, on Windows,
+inside [WSL](https://learn.microsoft.com/windows/wsl/), but **neither has been
+tried against a real device**. On Windows, run everything inside the WSL
+terminal: keep the files in the Linux file system (for example under `~`, not
+under `/mnt/c`) and use an SSH key created inside WSL. PowerShell and `cmd` are
+not supported. In the commands below, use `sha256sum` where you see
+`shasum -a 256`.
 
 **On the controlled computer**
 

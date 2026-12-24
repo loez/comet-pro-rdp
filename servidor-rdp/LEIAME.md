@@ -34,6 +34,10 @@ ser o mesmo do sistema controlado, ou o texto colado sai trocado.
 No computador controlado: saída em 1080p60 (no Comet, EDID
 "1920x1080/ASUS/60Hz") e, se as cores saírem lavadas, RGB completo (0-255).
 
+Os comandos foram testados no macOS. No Linux e no Windows (dentro do WSL, com
+os arquivos fora de `/mnt/c`) os scripts devem funcionar, mas isso não foi
+testado com um aparelho real.
+
 ## Desinstalar
 
 ```sh

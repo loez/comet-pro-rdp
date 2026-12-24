@@ -1,5 +1,5 @@
 #!/bin/sh
-# Roda no Mac: compila, copia para o Comet e inicia o serviço.
+# Roda no computador (macOS; Linux e WSL não testados): compila, copia para o Comet e inicia o serviço.
 set -eu
 
 uso() {
@@ -95,11 +95,14 @@ if [ "$modo" = nla ]; then
     [ -n "$senha_kvmd" ] || { echo "senha vazia" >&2; exit 2; }
 fi
 
+# macOS tem shasum; muitas distribuições Linux só têm sha256sum.
+soma() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@"; else sha256sum "$@"; fi; }
+
 # No pacote de uma Release o binário já vem pronto e não há código para compilar.
 if [ -f ../Cargo.toml ]; then
     ./compilar.sh
 else
-    (cd pacote && shasum -a 256 -c SHA256SUMS >/dev/null) ||
+    (cd pacote && soma -c SHA256SUMS >/dev/null) ||
         { echo "pacote incompleto ou corrompido: baixe de novo" >&2; exit 1; }
 fi
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'

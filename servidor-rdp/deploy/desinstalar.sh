@@ -1,5 +1,5 @@
 #!/bin/sh
-# Roda no Mac: remove do Comet o que o instalador e o servidor RDP criaram.
+# Roda no computador que instalou: remove do Comet o que o instalador e o servidor RDP criaram.
 # Pode ser rodado de novo sem problema.
 set -eu
 
