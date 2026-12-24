@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use tokio::signal::unix::{SignalKind, signal};
 
 use ironrdp_server::{ConnectionPolicy, Credentials, RdpServer, TlsIdentityCtx};
@@ -10,7 +11,7 @@ use servidor_rdp::config::Config;
 use servidor_rdp::kvmd::{Kvmd, OpcoesEntrada};
 use servidor_rdp::login::{self, Modo};
 use servidor_rdp::video::{FonteVideo, arquivo::Arquivo, memsink::Memsink};
-use servidor_rdp::{area, audio, sessao};
+use servidor_rdp::{area, audio, rede, sessao};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -86,10 +87,11 @@ async fn main() -> anyhow::Result<()> {
         servidor.set_credentials(Some(Credentials { username: config.usuario, password: senha, domain: None }));
     }
 
+    let mut fonte = rede::Fonte::ouvir(config.escutar).with_context(|| format!("ouvindo em {}", config.escutar))?;
     info!(endereco = %config.escutar, modo = if nla { "nla" } else { "tls" }, "aguardando clientes");
     let mut terminar = signal(SignalKind::terminate())?;
     tokio::select! {
-        resultado = servidor.run() => resultado?,
+        resultado = servidor.serve(&mut fonte) => resultado?,
         _ = tokio::signal::ctrl_c() => info!("encerrando"),
         _ = terminar.recv() => info!("encerrando"),
     }

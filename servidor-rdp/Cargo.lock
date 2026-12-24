@@ -2695,6 +2695,7 @@ dependencies = [
  "libc",
  "rcgen",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-tungstenite",
  "tracing",

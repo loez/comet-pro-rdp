@@ -6,5 +6,6 @@ pub mod comum;
 pub mod config;
 pub mod kvmd;
 pub mod login;
+pub mod rede;
 pub mod sessao;
 pub mod video;
