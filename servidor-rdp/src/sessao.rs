@@ -218,6 +218,28 @@ impl Medidor {
     }
 }
 
+/// Um pânico na tarefa de vídeo não pode deixar a sessão aberta e congelada.
+struct VigiaPanico {
+    remetente: Remetente,
+    grafico: GfxServerHandle,
+}
+
+impl Drop for VigiaPanico {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        // O IronRDP ainda usa o cadeado até desconectar: envenenado, derrubaria o servidor.
+        self.grafico.clear_poison();
+        warn!("a tarefa de vídeo entrou em pânico: desconectando o cliente");
+        let erro = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
+        let remetente = self.remetente.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(remetente) = remetente.as_ref() {
+            let _ = remetente.send(ServerEvent::Disconnect(erro));
+        }
+    }
+}
+
 struct Envio {
     grafico: GfxServerHandle,
     remetente: Remetente,
@@ -267,6 +289,8 @@ impl Estado {
 
 impl Envio {
     async fn transmitir(self, mut fluxo: FluxoVideo) {
+        // Declarado antes de tudo: roda depois que um cadeado preso já foi solto.
+        let _vigia = VigiaPanico { remetente: Arc::clone(&self.remetente), grafico: Arc::clone(&self.grafico) };
         let inicio = Instant::now();
         let mut estado = Estado {
             fila: VecDeque::new(),
@@ -427,6 +451,31 @@ impl Envio {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[tokio::test]
+    async fn panico_no_envio_desconecta_o_cliente() {
+        let grafico: GfxServerHandle =
+            Arc::new(Mutex::new(ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao))));
+        // Cadeado envenenado: o primeiro `unwrap` da tarefa entra em pânico.
+        let alvo = Arc::clone(&grafico);
+        let _ = std::thread::spawn(move || {
+            let _preso = alvo.lock().unwrap();
+            panic!("de propósito");
+        })
+        .join();
+        let (eventos, mut recebidos) = tokio::sync::mpsc::unbounded_channel();
+        let envio = Envio {
+            grafico: Arc::clone(&grafico),
+            remetente: Arc::new(Mutex::new(Some(eventos))),
+            dimensoes: Dimensoes::nova(1920, 1080),
+            suprimido: Arc::default(),
+        };
+        let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
+        let fluxo = FluxoVideo { quadros: recepcao, idr: Default::default() };
+        assert!(tokio::spawn(envio.transmitir(fluxo)).await.is_err_and(|e| e.is_panic()));
+        assert!(matches!(recebidos.try_recv(), Ok(ServerEvent::Disconnect(_))));
+        assert!(!grafico.is_poisoned());
+    }
 
     #[test]
     fn resumo_do_intervalo() {

@@ -73,6 +73,22 @@ fn travar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Um pânico na tarefa de entrada conta como queda: sem ela a tela continua,
+/// mas teclado e mouse não respondem.
+struct VigiaPanico {
+    kvmd: Kvmd,
+    id: u64,
+}
+
+impl Drop for VigiaPanico {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            warn!("a tarefa de entrada entrou em pânico");
+            self.kvmd.avisar_queda(self.id);
+        }
+    }
+}
+
 enum Login {
     Aberta(Box<sessao::Aberta>),
     Negado(ResultadoLogin),
@@ -156,7 +172,12 @@ impl Kvmd {
         // O cadeado fica preso até a sessão estar registrada, para uma queda
         // imediata não passar despercebida.
         let mut atual = travar(&self.interno.atual);
-        let tarefa = tokio::spawn(tarefa(self.clone(), pontas));
+        let tarefa = tarefa(self.clone(), pontas);
+        let vigia = VigiaPanico { kvmd: self.clone(), id };
+        let tarefa = tokio::spawn(async move {
+            let _vigia = vigia;
+            tarefa.await;
+        });
         *atual = Some(Ativa {
             id,
             eventos,
@@ -297,5 +318,30 @@ impl RdpServerInputHandler for EntradaKvmd {
 
     fn mouse(&mut self, evento: MouseEvent) {
         self.enfileirar(Evento::Rato(evento));
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[tokio::test]
+    async fn panico_na_entrada_derruba_a_sessao() {
+        let opcoes = OpcoesEntrada { rolagem: 4, bitrate: 0, teclado: Default::default() };
+        let kvmd = Kvmd::novo(None, Dimensoes::nova(1920, 1080), opcoes);
+        let quedas = Arc::new(AtomicU64::new(0));
+        let contador = Arc::clone(&quedas);
+        kvmd.ao_cair(Arc::new(move || {
+            contador.fetch_add(1, Ordering::Relaxed);
+        }));
+        kvmd.iniciar(|_, _pontas| async { panic!("de propósito") });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while quedas.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a queda não foi avisada");
+        assert!(travar(&kvmd.interno.atual).is_none());
     }
 }

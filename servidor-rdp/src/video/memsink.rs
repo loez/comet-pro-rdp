@@ -120,10 +120,20 @@ impl FonteVideo for Memsink {
 fn manter_streamer(sinal: PathBuf, envio: mpsc::WeakSender<Quadro>) {
     let existia = sinal.exists();
     std::thread::spawn(move || {
+        let mut falhando = false;
         while envio.upgrade().is_some_and(|e| !e.is_closed()) {
-            if let Err(erro) = std::fs::write(&sinal, "1\n") {
-                warn!(%erro, caminho = %sinal.display(), "não foi possível ligar o streamer");
-                return;
+            match std::fs::write(&sinal, "1\n") {
+                Ok(()) => {
+                    if std::mem::take(&mut falhando) {
+                        info!(caminho = %sinal.display(), "sinal do streamer gravado de novo");
+                    }
+                }
+                // Avisa uma vez e continua tentando: o erro pode passar.
+                Err(erro) => {
+                    if !std::mem::replace(&mut falhando, true) {
+                        warn!(%erro, caminho = %sinal.display(), "não foi possível ligar o streamer");
+                    }
+                }
             }
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -758,6 +768,29 @@ mod testes {
 
     fn filtro() -> Filtro {
         Filtro::novo(Arc::default())
+    }
+
+    #[test]
+    fn sinal_do_streamer_insiste_depois_de_falhar() {
+        let pasta = std::env::temp_dir().join(format!("sinal-{}", std::process::id()));
+        let sinal = pasta.join("need");
+        let _ = std::fs::remove_dir_all(&pasta);
+        let (envio, _recepcao) = mpsc::channel(1);
+        // A pasta não existe: as primeiras gravações falham.
+        manter_streamer(sinal.clone(), envio.downgrade());
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::create_dir(&pasta).unwrap();
+        let inicio = Instant::now();
+        while !sinal.exists() && inicio.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sinal.exists());
+        drop(envio);
+        while sinal.exists() && inicio.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!sinal.exists(), "o sinal que não existia é removido no fim");
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 
     #[test]
