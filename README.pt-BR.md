@@ -297,6 +297,7 @@ computador controlado. Detalhes:
   minutos, e 30 no total bloqueiam todos. Quem já está na sua rede pode usar
   isso para impedir o seu acesso por um tempo.
 - Use no RDP uma senha que não seja usada em nenhum outro lugar.
+- Achou uma falha? Relate em particular: veja [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md#português).
 
 ## Limitações conhecidas
 

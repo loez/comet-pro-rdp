@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /servidor-rdp
+    schedule:
+      interval: weekly
+    # picky-krb é uma cópia corrigida (veja vendor/picky-krb/ALTERACOES.md): o
+    # Dependabot não pode trocá-la nem editar os arquivos dela. A troca é manual.
+    exclude-paths:
+      - "vendor/**"
+    ignore:
+      - dependency-name: picky-krb
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

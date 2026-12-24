@@ -298,6 +298,7 @@ controlled computer. Details (in Portuguese):
   10 minutes, and 30 in total block everyone. Someone already on your network can
   use this to lock you out for a while.
 - Pick a password used nowhere else for RDP.
+- Found a vulnerability? Report it privately: see [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md).
 
 ## Known limitations
 

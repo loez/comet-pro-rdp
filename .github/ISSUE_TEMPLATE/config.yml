@@ -1,0 +1,4 @@
+contact_links:
+  - name: Security vulnerability / Falha de segurança
+    url: https://github.com/loez/comet-pro-rdp/security/policy
+    about: Report it privately. Relate em particular.

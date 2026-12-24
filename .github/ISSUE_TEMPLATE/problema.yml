@@ -1,0 +1,50 @@
+name: Problem / Problema
+description: Something does not work. Algo não funciona.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Portuguese. **Security problems do not go here**: see
+        [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md).
+        Remove passwords, keys and public IP addresses from logs.
+
+        Inglês ou português. **Falhas de segurança não vão aqui**: veja o
+        SECURITY.md. Tire senhas, chaves e IPs públicos dos logs.
+  - type: input
+    id: version
+    attributes:
+      label: Version / Versão
+      description: "`/userdata/rdp/servidor-rdp --version`, or the release name / ou o nome da Release"
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Comet Pro firmware
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: RDP client and system / Cliente RDP e sistema
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Login mode / Modo de login
+      options: [nla, tls]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what you expected / O que aconteceu e o esperado
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: /tmp/rdp.log
+      render: text
