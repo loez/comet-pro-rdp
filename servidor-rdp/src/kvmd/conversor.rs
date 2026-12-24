@@ -324,15 +324,18 @@ impl Conversor {
         }
     }
 
-    /// 120 unidades do RDP são um clique; o resto acumula.
+    /// 120 unidades do RDP são um clique da roda, que vale `rolagem` unidades
+    /// HID. Cada unidade sai assim que há giro para ela, sem esperar o clique
+    /// inteiro, e o resto acumula.
     fn rodar(&mut self, x: i32, y: i32) {
         let unidades = i32::from(self.rolagem);
         let passo = |resto: &mut i32, valor: i32| {
             // Limite contra valores absurdos vindos da rede.
-            *resto += valor.clamp(-12_000, 12_000);
-            let cliques = *resto / 120;
+            // O resto fica em 1/120 de unidade HID, para o total não mudar.
+            *resto += valor.clamp(-12_000, 12_000) * unidades;
+            let prontas = *resto / 120;
             *resto %= 120;
-            (cliques * unidades).clamp(-127, 127) as i8
+            prontas.clamp(-127, 127) as i8
         };
         let dx = passo(&mut self.resto_horizontal, x);
         let dy = passo(&mut self.resto_vertical, y);
@@ -505,10 +508,28 @@ mod testes {
     fn roda_acumula_fracoes() {
         let mut c = Conversor::novo(4, Teclado::Abnt2);
         let r = |c: &mut Conversor, value| c.converter(Evento::Rato(MouseEvent::VerticalScroll { value }), TELA);
-        assert_eq!(r(&mut c, 60), vec![]);
-        assert_eq!(r(&mut c, 60), vec![Saida::Mensagem(msg_roda(0, 4))]);
+        assert_eq!(r(&mut c, 29), vec![]);
+        assert_eq!(r(&mut c, 1), vec![Saida::Mensagem(msg_roda(0, 1))]);
+        assert_eq!(r(&mut c, 90), vec![Saida::Mensagem(msg_roda(0, 3))]);
         assert_eq!(r(&mut c, -120), vec![Saida::Mensagem(msg_roda(0, -4))]);
         assert_eq!(r(&mut c, i16::MAX), vec![Saida::Mensagem(msg_roda(0, 127))]);
+    }
+
+    #[test]
+    fn roda_em_passos_finos_mantem_o_giro_total() {
+        for (rolagem, valor) in [(4, 7_i16), (4, -13), (3, 11), (1, 50)] {
+            let mut c = Conversor::novo(rolagem, Teclado::Abnt2);
+            let mut total = 0_i32;
+            for _ in 0..120 {
+                let evento = Evento::Rato(MouseEvent::VerticalScroll { value: valor });
+                for saida in c.converter(evento, TELA) {
+                    let Saida::Mensagem(bytes) = saida else { panic!("saída inesperada") };
+                    total += i32::from(bytes[3] as i8);
+                }
+            }
+            // 120 eventos de `valor` são `valor` cliques.
+            assert_eq!(total, i32::from(valor) * i32::from(rolagem));
+        }
     }
 
     #[test]
