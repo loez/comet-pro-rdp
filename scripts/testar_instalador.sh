@@ -48,6 +48,23 @@ falhou() {
     exit 1
 }
 
+# A ajuda e os erros de uso não podem chegar ao aparelho.
+for ajuda in -h --help; do
+    "$T/pkg/deploy/instalar.sh" "$ajuda" </dev/null | grep -q -- --atualizar || falhou "$ajuda sem ajuda"
+done
+if "$T/pkg/deploy/instalar.sh" --atualiza aparelho </dev/null 2>/dev/null; then falhou "opção desconhecida aceita"; fi
+if "$T/pkg/deploy/instalar.sh" --atualizar aparelho tls </dev/null 2>/dev/null; then falhou "--atualizar aceitou um modo"; fi
+[ ! -e "$T/remoto" ] || falhou "algo foi copiado para o aparelho"
+
+atualizar() {
+    "$T/pkg/deploy/instalar.sh" --atualizar aparelho </dev/null
+}
+
+bom 0
+if atualizar 2>"$T/erro"; then falhou "atualizou sem haver instalação"; fi
+grep -q "não há instalação" "$T/erro" || falhou "sem aviso de que não há instalação"
+[ ! -e "$RDP_BASE" ] && [ ! -e "$RDP_CONF" ] && [ ! -e "$RDP_SCRIPTS" ] || falhou "criou arquivos sem haver instalação"
+
 for modo in nla tls; do
     bom "1-$modo"
     instalar "$modo" || falhou "instalação no modo $modo"
@@ -64,4 +81,24 @@ empacotar 'exit 1'
 if instalar nla; then falhou "um servidor que não sobe foi aceito"; fi
 grep -q "versao 2" "$RDP_BASE/servidor-rdp" || falhou "a versão anterior não voltou"
 "$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado"
+# Atualização: senha curta (de uma versão antiga) e ajustes à mão continuam.
+printf 'curta\n' >"$RDP_CONF/senha"
+echo "# ajuste meu" >>"$RDP_CONF/config"
+cp -R "$RDP_CONF" "$T/conf.antes"
+bom 3
+echo "# partida nova" >>"$T/pkg/deploy/pacote/S99rdp"
+(cd "$T/pkg/deploy/pacote" && shasum -a 256 servidor-rdp S99rdp remoto.sh >SHA256SUMS)
+atualizar || falhou "atualização"
+grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "a atualização não trocou o binário"
+grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "a atualização não trocou o S99rdp"
+diff -r "$T/conf.antes" "$RDP_CONF" || falhou "a atualização mexeu na configuração ou nas senhas"
+
+empacotar 'exit 1'
+echo "exit 1" >"$T/pkg/deploy/pacote/S99rdp"
+(cd "$T/pkg/deploy/pacote" && shasum -a 256 servidor-rdp S99rdp remoto.sh >SHA256SUMS)
+if atualizar; then falhou "uma atualização que não sobe foi aceita"; fi
+grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "a versão anterior não voltou na atualização"
+grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "o S99rdp anterior não voltou"
+"$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado após a atualização"
+diff -r "$T/conf.antes" "$RDP_CONF" || falhou "a volta mexeu na configuração ou nas senhas"
 echo "instalador: ok"

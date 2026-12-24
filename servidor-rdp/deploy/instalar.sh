@@ -1,16 +1,65 @@
 #!/bin/sh
 # Roda no Mac: compila, copia para o Comet e inicia o serviço.
-# Uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2]
-#   O último é o layout do computador controlado (padrão us-intl).
-#   nla (padrão): senha própria do RDP, com 12 caracteres ou mais. A senha do
-#                 Comet fica gravada no aparelho, em arquivo que só o root lê.
-#   tls:          entra com o usuário e a senha do Comet; nada é gravado.
 set -eu
-destino="root@${1:?uso: instalar.sh <ip-do-comet> [nla|tls]}"
-modo="${2:-nla}"
-teclado="${3:-us-intl}"
+
+uso() {
+    cat <<'FIM'
+uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2]
+     instalar.sh --atualizar <ip-do-comet>
+  O último argumento é o layout do computador controlado (padrão us-intl).
+  nla (padrão): senha própria do RDP, com 12 caracteres ou mais. A senha do
+                Comet fica gravada no aparelho, em arquivo que só o root lê.
+  tls:          entra com o usuário e a senha do Comet; nada é gravado.
+  --atualizar   troca só o programa e o script de partida de uma instalação;
+                configuração e senhas ficam como estão. Se a versão nova não
+                subir, a anterior volta.
+  -h, --help    mostra esta ajuda
+FIM
+}
+
+erro() {
+    echo "instalar: $1" >&2
+    exit 2
+}
+
+atualizar=0
+host=
+modo=
+teclado=
+for a in "$@"; do
+    case "$a" in
+        -h | --help)
+            uso
+            exit 0
+            ;;
+        --atualizar) atualizar=1 ;;
+        -*) erro "opção desconhecida: $a" ;;
+        *)
+            if [ -z "$host" ]; then
+                host="$a"
+            elif [ -z "$modo" ]; then
+                modo="$a"
+            elif [ -z "$teclado" ]; then
+                teclado="$a"
+            else
+                erro "argumentos demais"
+            fi
+            ;;
+    esac
+done
+[ -n "$host" ] || {
+    uso >&2
+    exit 2
+}
+destino="root@$host"
+if [ "$atualizar" = 1 ]; then
+    [ -z "$modo" ] || erro "--atualizar mantém a configuração: informe só o endereço"
+    modo=atualizar
+fi
+modo="${modo:-nla}"
+teclado="${teclado:-us-intl}"
 case "$teclado" in us-intl | abnt2) ;; *) echo "teclado inválido: $teclado" >&2; exit 2 ;; esac
-case "$modo" in nla | tls) ;; *) echo "modo inválido: $modo" >&2; exit 2 ;; esac
+case "$modo" in nla | tls | atualizar) ;; *) echo "modo inválido: $modo" >&2; exit 2 ;; esac
 cd "$(dirname "$0")"
 
 perguntar() {
@@ -21,7 +70,6 @@ perguntar() {
     echo >&2
     printf '%s' "$resposta"
 }
-trap 'stty echo' EXIT INT TERM
 
 # Conta caracteres UTF-8 (e não bytes) em qualquer locale: descarta os bytes de
 # continuação. O printf é interno do shell, então a senha não aparece no ps.
@@ -32,6 +80,7 @@ tamanho() {
 senha_rdp=
 senha_kvmd=
 if [ "$modo" = nla ]; then
+    trap 'stty echo' EXIT INT TERM
     senha_rdp="$(perguntar 'Senha nova para o RDP (12 caracteres ou mais)')"
     if [ "$(tamanho "$senha_rdp")" -lt 12 ]; then
         echo "senha do RDP curta demais: use 12 caracteres ou mais. Nada foi alterado." >&2
@@ -55,6 +104,8 @@ else
 fi
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'
 scp -O -r pacote "$destino:/tmp/rdp-pacote"
-printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado"
+resultado=0
+printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado" || resultado=$?
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'
-echo "pronto: conecte o cliente RDP em $1"
+[ "$resultado" = 0 ] || exit "$resultado"
+echo "pronto: conecte o cliente RDP em $host"
