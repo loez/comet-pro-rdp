@@ -26,6 +26,10 @@ const EM_VOO: u32 = 6;
 const FILA_MAXIMA: usize = 30;
 /// Sem confirmação por este tempo, o cliente é considerado morto.
 const SEM_RESPOSTA: Duration = Duration::from_secs(10);
+/// Intervalo entre os resumos no log.
+const RESUMO: Duration = Duration::from_secs(30);
+/// Silêncio da fonte que merece aviso.
+const FONTE_PARADA: Duration = Duration::from_secs(5);
 
 type Remetente = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
 
@@ -93,7 +97,8 @@ impl RdpServerDisplay for Tela {
                         dimensoes: self.dimensoes.clone(),
                         suprimido: Arc::clone(&ctx.display_suppressed),
                     };
-                    tarefa = Some(tokio::spawn(envio.transmitir(fluxo)));
+                    info!("vídeo iniciado");
+                    tarefa = Some((tokio::spawn(envio.transmitir(fluxo)), Instant::now()));
                 }
                 Err(erro) => warn!(%erro, "vídeo indisponível"),
             }
@@ -106,7 +111,8 @@ impl RdpServerDisplay for Tela {
 
 /// O vídeo vai pelo canal gráfico; aqui só se oculta o ponteiro do cliente.
 struct Atualizacoes {
-    tarefa: Option<JoinHandle<()>>,
+    /// A tarefa de envio e o início dela.
+    tarefa: Option<(JoinHandle<()>, Instant)>,
     ocultar_ponteiro: bool,
 }
 
@@ -122,9 +128,93 @@ impl RdpServerDisplayUpdates for Atualizacoes {
 
 impl Drop for Atualizacoes {
     fn drop(&mut self) {
-        if let Some(tarefa) = &self.tarefa {
+        if let Some((tarefa, inicio)) = &self.tarefa {
+            info!(segundos = inicio.elapsed().as_secs(), "vídeo encerrado");
             tarefa.abort();
         }
+    }
+}
+
+/// Contadores de um intervalo do resumo.
+struct Medidor {
+    desde: Instant,
+    quadros: u64,
+    bytes: u64,
+    idrs: u64,
+    fila_maxima: usize,
+    /// Total de descartes no começo do intervalo.
+    descartados_antes: u64,
+    ultimo_quadro: Instant,
+    parada_avisada: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct Resumo {
+    fps: f64,
+    kbps: f64,
+    idrs: u64,
+    fila_maxima: usize,
+    descartados: u64,
+}
+
+impl Medidor {
+    fn novo(agora: Instant) -> Self {
+        Self {
+            desde: agora,
+            quadros: 0,
+            bytes: 0,
+            idrs: 0,
+            fila_maxima: 0,
+            descartados_antes: 0,
+            ultimo_quadro: agora,
+            parada_avisada: false,
+        }
+    }
+
+    fn enviado(&mut self, bytes: usize, idr: bool) {
+        self.quadros += 1;
+        self.bytes += bytes as u64;
+        self.idrs += u64::from(idr);
+    }
+
+    /// Um quadro chegou da fonte. Devolve a duração do silêncio, se tinha sido avisado.
+    fn recebido(&mut self, agora: Instant) -> Option<Duration> {
+        let silencio = agora.saturating_duration_since(self.ultimo_quadro);
+        self.ultimo_quadro = agora;
+        std::mem::take(&mut self.parada_avisada).then_some(silencio)
+    }
+
+    /// Há quanto tempo a fonte está parada, na primeira vez que passa do limite.
+    fn parada(&mut self, agora: Instant) -> Option<Duration> {
+        let silencio = agora.saturating_duration_since(self.ultimo_quadro);
+        if self.parada_avisada || silencio < FONTE_PARADA {
+            return None;
+        }
+        self.parada_avisada = true;
+        Some(silencio)
+    }
+
+    /// Fecha o intervalo, se já deu o tempo, e começa outro.
+    fn resumir(&mut self, agora: Instant, descartados: u64) -> Option<Resumo> {
+        let decorrido = agora.saturating_duration_since(self.desde);
+        if decorrido < RESUMO {
+            return None;
+        }
+        let segundos = decorrido.as_secs_f64();
+        let resumo = Resumo {
+            fps: self.quadros as f64 / segundos,
+            kbps: self.bytes as f64 * 8.0 / 1000.0 / segundos,
+            idrs: self.idrs,
+            fila_maxima: self.fila_maxima,
+            descartados: descartados - self.descartados_antes,
+        };
+        *self = Self {
+            descartados_antes: descartados,
+            ultimo_quadro: self.ultimo_quadro,
+            parada_avisada: self.parada_avisada,
+            ..Self::novo(agora)
+        };
+        Some(resumo)
     }
 }
 
@@ -140,8 +230,8 @@ struct Estado {
     parametros: ParameterSets,
     superficie: Option<(u16, u16, u16)>,
     esperando_idr: bool,
-    enviados: u64,
     descartados: u64,
+    medidor: Medidor,
 }
 
 impl Estado {
@@ -183,8 +273,8 @@ impl Envio {
             parametros: ParameterSets::default(),
             superficie: None,
             esperando_idr: true,
-            enviados: 0,
             descartados: 0,
+            medidor: Medidor::novo(inicio),
         };
         // Reavalia a janela mesmo sem quadro novo.
         let mut relogio = tokio::time::interval(Duration::from_millis(5));
@@ -193,7 +283,13 @@ impl Envio {
         loop {
             tokio::select! {
                 quadro = fluxo.quadros.recv() => match quadro {
-                    Some(quadro) => estado.enfileirar(quadro, &fluxo.idr),
+                    Some(quadro) => {
+                        if let Some(silencio) = estado.medidor.recebido(Instant::now()) {
+                            info!(segundos = silencio.as_secs(), "os quadros voltaram");
+                        }
+                        estado.enfileirar(quadro, &fluxo.idr);
+                        estado.medidor.fila_maxima = estado.medidor.fila_maxima.max(estado.fila.len());
+                    }
                     None => {
                         warn!("a fonte de vídeo encerrou");
                         self.desconectar("fonte de vídeo encerrada");
@@ -205,7 +301,37 @@ impl Envio {
             if !self.escoar(&mut estado, &fluxo, inicio) {
                 return;
             }
+            self.relatar(&mut estado);
         }
+    }
+
+    fn relatar(&self, estado: &mut Estado) {
+        let agora = Instant::now();
+        if let Some(silencio) = estado.medidor.parada(agora) {
+            warn!(segundos = silencio.as_secs(), "sem quadros da fonte");
+        }
+        let Some(resumo) = estado.medidor.resumir(agora, estado.descartados) else { return };
+        let (rtt, em_voo) = {
+            let mut servidor = self.grafico.lock().unwrap();
+            let rtt = servidor.qoe_snapshot().filter(|q| q.total_rtt_samples > 0);
+            servidor.reset_qoe();
+            (rtt, servidor.frames_in_flight())
+        };
+        let parada = agora.saturating_duration_since(estado.medidor.ultimo_quadro);
+        info!(
+            fps = format_args!("{:.1}", resumo.fps),
+            kbps = format_args!("{:.0}", resumo.kbps),
+            rtt_ms = format_args!("{:.0}", rtt.as_ref().map_or(f32::NAN, |q| q.avg_rtt_ms)),
+            rtt_max_ms = format_args!("{:.0}", rtt.as_ref().map_or(f32::NAN, |q| q.max_rtt_ms)),
+            fila = estado.fila.len(),
+            fila_maxima = resumo.fila_maxima,
+            em_voo,
+            descartados = resumo.descartados,
+            idrs = resumo.idrs,
+            janela_minimizada = self.suprimido.load(Ordering::Relaxed),
+            sem_quadros_ha_s = parada.as_secs(),
+            "resumo do vídeo"
+        );
     }
 
     /// Envia o que couber na janela. Devolve `false` quando a sessão acabou.
@@ -262,11 +388,8 @@ impl Envio {
                 let tempo = inicio.elapsed().as_millis() as u32;
                 match servidor.try_send_avc420_frame(superficie, &quadro.dados, &regiao, tempo) {
                     Ok(_) => {
+                        estado.medidor.enviado(quadro.dados.len(), quadro.idr);
                         estado.fila.pop_front();
-                        estado.enviados += 1;
-                        if estado.enviados.is_multiple_of(600) {
-                            info!(enviados = estado.enviados, descartados = estado.descartados, "quadros");
-                        }
                     }
                     Err(erro) => {
                         warn!(%erro, "quadro recusado");
@@ -298,5 +421,40 @@ impl Envio {
         info!(motivo, "desconectando o cliente");
         let erro = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
         self.enviar(ServerEvent::Disconnect(erro));
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn resumo_do_intervalo() {
+        let t = Instant::now();
+        let mut m = Medidor::novo(t);
+        for i in 0..600 {
+            m.enviado(1000, i % 300 == 0);
+        }
+        m.fila_maxima = 4;
+        assert_eq!(m.resumir(t + Duration::from_secs(29), 3), None);
+        let r = m.resumir(t + RESUMO, 3).unwrap();
+        assert_eq!(r, Resumo { fps: 20.0, kbps: 160.0, idrs: 2, fila_maxima: 4, descartados: 3 });
+        // O intervalo seguinte começa zerado; os descartes são a diferença.
+        let r = m.resumir(t + RESUMO * 2, 5).unwrap();
+        assert_eq!(r, Resumo { fps: 0.0, kbps: 0.0, idrs: 0, fila_maxima: 0, descartados: 2 });
+    }
+
+    #[test]
+    fn fonte_parada_avisa_uma_vez_e_conta_a_volta() {
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let mut m = Medidor::novo(t);
+        assert_eq!(m.parada(t + s(4)), None);
+        assert_eq!(m.parada(t + s(5)), Some(s(5)));
+        assert_eq!(m.parada(t + s(9)), None);
+        // O aviso sobrevive à virada do resumo.
+        m.resumir(t + RESUMO, 0);
+        assert_eq!(m.parada(t + s(31)), None);
+        assert_eq!(m.recebido(t + s(40)), Some(s(40)));
+        assert_eq!(m.recebido(t + s(41)), None);
     }
 }

@@ -176,6 +176,8 @@ struct Conexoes {
     /// `Some` no modo NLA: a sessão no kvmd é aberta depois da autenticação.
     nla: Option<Option<(String, String)>>,
     estado: Compartilhado,
+    /// Endereço da sessão que chegou a ser estabelecida, para o log do fim.
+    sessao: Option<IpAddr>,
 }
 
 impl ConnectionHandler for Conexoes {
@@ -200,8 +202,12 @@ impl ConnectionHandler for Conexoes {
     }
 
     fn on_connection_info(&mut self, _info: &ConnectionInfo) {
-        let Some(credencial) = &self.nla else { return };
         let Some(ip) = travar(&self.estado).atual else { return };
+        // Uma reativação repete a chamada: o início é registrado uma vez só.
+        if self.sessao.replace(ip).is_none() {
+            info!(%ip, "sessão iniciada");
+        }
+        let Some(credencial) = &self.nla else { return };
         // Sem credencial, a sessão só existe no modo de teste sem kvmd.
         let (usuario, senha) = credencial.clone().unwrap_or_default();
         self.kvmd.entrar_em_segundo_plano(usuario, senha, ip);
@@ -210,9 +216,13 @@ impl ConnectionHandler for Conexoes {
     fn on_disconnected(
         &mut self,
         _peer: SocketAddr,
-        _duration: Duration,
+        duracao: Duration,
         _error: Option<&ServerError>,
     ) -> PostConnectionAction {
+        // A duração conta desde a conexão, negociação incluída.
+        if let Some(ip) = self.sessao.take() {
+            info!(%ip, segundos = duracao.as_secs(), "sessão encerrada");
+        }
         travar(&self.estado).atual = None;
         self.kvmd.encerrar();
         PostConnectionAction::Continue
@@ -234,7 +244,7 @@ pub fn criar(kvmd: Kvmd, modo: Modo) -> Login {
     };
     Login {
         validador,
-        conexoes: Box::new(Conexoes { kvmd, nla, estado }),
+        conexoes: Box::new(Conexoes { kvmd, nla, estado, sessao: None }),
     }
 }
 
