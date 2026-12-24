@@ -186,6 +186,7 @@ No Comet:
 ```sh
 /etc/kvmd/user/scripts/S99rdp status     # também: restart, stop
 cat /tmp/rdp.log
+/userdata/rdp/servidor-rdp --version    # versão instalada
 ```
 
 O log se perde quando o Comet é reiniciado.

@@ -187,6 +187,7 @@ On the Comet:
 ```sh
 /etc/kvmd/user/scripts/S99rdp status     # also: restart, stop
 cat /tmp/rdp.log
+/userdata/rdp/servidor-rdp --version    # installed version
 ```
 
 Log messages are in Portuguese. The log is lost when the Comet reboots.

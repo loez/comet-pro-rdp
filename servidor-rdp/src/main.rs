@@ -43,10 +43,16 @@ fn gravar_privado(caminho: &Path, dados: &[u8]) -> std::io::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version") {
+        println!("servidor-rdp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rustls=error".into()))
         .init();
+    info!(versao = env!("CARGO_PKG_VERSION"), "servidor-rdp iniciando");
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let config = Config::ler(&args, std::env::var("RDP_SENHA").ok())?;

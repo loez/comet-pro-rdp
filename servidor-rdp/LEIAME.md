@@ -101,6 +101,7 @@ O desinstalador não desfaz o resto. Para voltar, se quiser:
 ```sh
 /etc/kvmd/user/scripts/S99rdp status|restart|stop
 cat /tmp/rdp.log
+/userdata/rdp/servidor-rdp --version    # versão instalada (também na 1ª linha do log)
 ```
 
 O log é acumulado entre reinícios do servidor, com o código de saída de cada
