@@ -6,18 +6,40 @@ ORIGEM="$(cd "$(dirname "$0")" && pwd)"
 BASE="${RDP_BASE:-/userdata/rdp}"
 CONF="${RDP_CONF:-/etc/kvmd/user/rdp}"
 SCRIPTS="${RDP_SCRIPTS:-/etc/kvmd/user/scripts}"
+LOG="${RDP_LOG:-/tmp/rdp.log}"
 modo="$1"
 usuario="${2:-comet}"
 teclado="${3:-us-intl}"
 
 (cd "$ORIGEM" && sha256sum -c SHA256SUMS >/dev/null)
 
+# Lê as senhas antes de parar o serviço: se faltarem, nada muda.
+senha_rdp=
+senha_kvmd=
+if [ "$modo" = nla ]; then
+    IFS= read -r senha_rdp
+    IFS= read -r senha_kvmd
+fi
+
 [ -x "$SCRIPTS/S99rdp" ] && "$SCRIPTS/S99rdp" stop || true
+# Instalações antigas não esperavam o servidor sair no stop.
+espera=0
+while command -v pidof >/dev/null 2>&1 && pidof servidor-rdp >/dev/null && [ "$espera" -lt 20 ]; do
+    sleep 1
+    espera=$((espera + 1))
+done
 
 umask 077
 mkdir -p "$BASE" "$CONF" "$SCRIPTS"
-cp "$ORIGEM/servidor-rdp" "$BASE/servidor-rdp"
-chmod 700 "$BASE/servidor-rdp"
+# Guarda a versão instalada, para voltar a ela se a nova não subir.
+rm -f "$BASE/servidor-rdp.anterior" "$BASE/S99rdp.anterior"
+if [ -x "$BASE/servidor-rdp" ] && [ -x "$SCRIPTS/S99rdp" ]; then
+    cp -p "$BASE/servidor-rdp" "$BASE/servidor-rdp.anterior"
+    cp -p "$SCRIPTS/S99rdp" "$BASE/S99rdp.anterior"
+fi
+cp "$ORIGEM/servidor-rdp" "$BASE/servidor-rdp.novo"
+chmod 700 "$BASE/servidor-rdp.novo"
+mv "$BASE/servidor-rdp.novo" "$BASE/servidor-rdp"
 
 {
     echo "escutar = 0.0.0.0:3389"
@@ -38,8 +60,6 @@ chmod 700 "$BASE/servidor-rdp"
 } >"$CONF/config"
 
 if [ "$modo" = nla ]; then
-    IFS= read -r senha_rdp
-    IFS= read -r senha_kvmd
     printf '%s\n' "$senha_rdp" >"$CONF/senha"
     printf '%s\n' "$senha_kvmd" >"$CONF/kvmd-senha"
 else
@@ -48,6 +68,29 @@ fi
 
 cp "$ORIGEM/S99rdp" "$SCRIPTS/S99rdp"
 chmod 700 "$SCRIPTS/S99rdp"
+# Log novo, para só olhar as linhas desta partida (o serviço está parado).
+[ ! -f "$LOG" ] || mv "$LOG" "$LOG.1"
+novas() { cat "$LOG" 2>/dev/null; }
 "$SCRIPTS/S99rdp" start
+espera=0
+while ! novas | grep -q "aguardando clientes" && [ "$espera" -lt 15 ]; do
+    sleep 1
+    espera=$((espera + 1))
+done
+# Uma falha ao abrir a porta aparece logo depois dessa linha.
 sleep 3
-"$SCRIPTS/S99rdp" status
+if novas | grep -q "aguardando clientes" && ! novas | grep -q "o servidor saiu"; then
+    "$SCRIPTS/S99rdp" status
+    exit 0
+fi
+
+echo "o serviço não subiu:" >&2
+novas | tail -n 5 >&2
+if [ -x "$BASE/servidor-rdp.anterior" ]; then
+    "$SCRIPTS/S99rdp" stop
+    mv "$BASE/servidor-rdp.anterior" "$BASE/servidor-rdp"
+    mv "$BASE/S99rdp.anterior" "$SCRIPTS/S99rdp"
+    "$SCRIPTS/S99rdp" start
+    echo "a versão anterior do programa foi restaurada" >&2
+fi
+exit 1

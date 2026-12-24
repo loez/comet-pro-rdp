@@ -48,7 +48,8 @@ iniciar() {
     # Supervisor em segundo plano: o boot não espera.
     (
         filho=
-        trap '[ -n "$filho" ] && kill "$filho" 2>/dev/null; exit 0' TERM INT
+        # Só sai depois do servidor, para o stop saber quando a porta ficou livre.
+        trap '[ -n "$filho" ] && kill "$filho" 2>/dev/null && wait "$filho"; exit 0' TERM INT
         while :; do
             girar_log
             "$BASE/servidor-rdp" --config "$CONF/config" >>"$LOG" 2>&1 &
@@ -71,7 +72,16 @@ iniciar() {
 }
 
 parar() {
-    ativo && kill "$(cat "$PID")"
+    if ativo; then
+        supervisor="$(cat "$PID")"
+        kill "$supervisor"
+        # Com uma sessão aberta o servidor leva alguns segundos para encerrar.
+        espera=0
+        while kill -0 "$supervisor" 2>/dev/null && [ "$espera" -lt 20 ]; do
+            sleep 1
+            espera=$((espera + 1))
+        done
+    fi
     rm -f "$PID"
     sem_firewall
 }

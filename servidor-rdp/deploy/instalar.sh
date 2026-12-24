@@ -53,7 +53,7 @@ else
     (cd pacote && shasum -a 256 -c SHA256SUMS >/dev/null) ||
         { echo "pacote incompleto ou corrompido: baixe de novo" >&2; exit 1; }
 fi
-ssh"$destino" 'rm -rf /tmp/rdp-pacote'
+ssh "$destino" 'rm -rf /tmp/rdp-pacote'
 scp -O -r pacote "$destino:/tmp/rdp-pacote"
 printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado"
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'
