@@ -87,7 +87,7 @@ fi
 echo "o serviço não subiu:" >&2
 novas | tail -n 5 >&2
 if [ -x "$BASE/servidor-rdp.anterior" ]; then
-    "$SCRIPTS/S99rdp" stop
+    "$SCRIPTS/S99rdp" stop || true
     mv "$BASE/servidor-rdp.anterior" "$BASE/servidor-rdp"
     mv "$BASE/S99rdp.anterior" "$SCRIPTS/S99rdp"
     "$SCRIPTS/S99rdp" start

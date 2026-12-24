@@ -26,6 +26,8 @@ sem_firewall() {
     iptables -D INPUT -p tcp --dport $PORTA -j RDP_LAN 2>/dev/null
     iptables -F RDP_LAN 2>/dev/null
     iptables -X RDP_LAN 2>/dev/null
+    # Não haver o que remover não é erro.
+    return 0
 }
 
 ativo() {

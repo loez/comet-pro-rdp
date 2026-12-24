@@ -23,6 +23,9 @@ cat >"$T/bin/scp" <<'FIM'
 cp -R "$3" "$T/remoto"
 FIM
 printf '#!/bin/sh\nexit 0\n' >"$T/bin/stty"
+# Um iptables que sempre falha, como o de um usuário sem root: o teste não
+# depende de a máquina ter ou não iptables, e nunca mexe no firewall dela.
+printf '#!/bin/sh\nexit 1\n' >"$T/bin/iptables"
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH"
 
