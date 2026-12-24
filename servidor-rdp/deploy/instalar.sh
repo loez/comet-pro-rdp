@@ -46,8 +46,14 @@ if [ "$modo" = nla ]; then
     [ -n "$senha_kvmd" ] || { echo "senha vazia" >&2; exit 2; }
 fi
 
-./compilar.sh
-ssh "$destino" 'rm -rf /tmp/rdp-pacote'
+# No pacote de uma Release o binário já vem pronto e não há código para compilar.
+if [ -f ../Cargo.toml ]; then
+    ./compilar.sh
+else
+    (cd pacote && shasum -a 256 -c SHA256SUMS >/dev/null) ||
+        { echo "pacote incompleto ou corrompido: baixe de novo" >&2; exit 1; }
+fi
+ssh"$destino" 'rm -rf /tmp/rdp-pacote'
 scp -O -r pacote "$destino:/tmp/rdp-pacote"
 printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado"
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'

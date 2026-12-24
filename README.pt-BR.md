@@ -69,6 +69,23 @@ aceita é desconectado.
 
 ## Instalação
 
+### A partir de uma Release (sem precisar de Rust)
+
+Baixe o `comet-pro-rdp-<versão>.tar.gz` e o `.sha256` em
+[Releases](https://github.com/loez/comet-pro-rdp/releases) e rode:
+
+```sh
+shasum -a 256 -c comet-pro-rdp-<versão>.tar.gz.sha256
+tar -xzf comet-pro-rdp-<versão>.tar.gz && cd comet-pro-rdp-<versão>
+ssh-copy-id root@<ip-do-comet>
+./deploy/instalar.sh <ip-do-comet>
+```
+
+Faça o backup do aparelho antes. Os argumentos e as senhas pedidas são os mesmos
+descritos abaixo.
+
+### A partir do código
+
 1. [Faça o backup da partição `factory`](#antes-faça-backup-da-partição-factory).
 2. Instale as ferramentas de compilação:
 

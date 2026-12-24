@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-unknown-linux-musl
+          pip install --break-system-packages ziglang==0.16.0
+          cargo install --locked cargo-zigbuild@0.25.1
+
+      - name: Testes
+        working-directory: servidor-rdp
+        run: |
+          ./scripts/gerar-video.sh
+          cargo test --locked
+
+      - name: Compilar para o Comet
+        env:
+          # Não deixa caminhos da máquina de compilação dentro do binário.
+          RUSTFLAGS: --remap-path-prefix=/home/runner=.
+        run: ./servidor-rdp/deploy/compilar.sh
+
+      - name: Empacotar
+        run: |
+          versao="${GITHUB_REF_NAME//\//-}"
+          [ "$GITHUB_REF_TYPE" = tag ] || versao="dev-${GITHUB_SHA::7}"
+          nome="comet-pro-rdp-$versao"
+          mkdir -p "dist/$nome/deploy"
+          cp -R servidor-rdp/deploy/pacote "dist/$nome/deploy/"
+          cp servidor-rdp/deploy/instalar.sh servidor-rdp/deploy/desinstalar.sh "dist/$nome/deploy/"
+          cp LICENSE README.md README.pt-BR.md "dist/$nome/"
+          python3 scripts/licencas_terceiros.py > "dist/$nome/THIRD-PARTY-LICENSES.txt"
+          cd dist
+          tar -czf "$nome.tar.gz" "$nome"
+          sha256sum "$nome.tar.gz" > "$nome.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pacote
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pacote
+      - name: Publicar a Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ./*.tar.gz ./*.sha256 \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

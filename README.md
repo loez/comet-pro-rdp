@@ -70,6 +70,22 @@ that does not is disconnected.
 
 ## Installation
 
+### From a release (no Rust needed)
+
+Download `comet-pro-rdp-<version>.tar.gz` and its `.sha256` from
+[Releases](https://github.com/loez/comet-pro-rdp/releases), then:
+
+```sh
+shasum -a 256 -c comet-pro-rdp-<version>.tar.gz.sha256
+tar -xzf comet-pro-rdp-<version>.tar.gz && cd comet-pro-rdp-<version>
+ssh-copy-id root@<comet-ip>
+./deploy/instalar.sh <comet-ip>
+```
+
+Back up the device first. Arguments and password prompts are the same as below.
+
+### From source
+
 1. [Back up the `factory` partition](#back-up-the-factory-partition-first).
 2. Install the build tools:
 
