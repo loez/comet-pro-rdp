@@ -21,6 +21,10 @@ impl Teclado {
 
     /// Toques que produzem `c` neste layout. `None` se não houver.
     pub(super) fn toques(self, c: char) -> Option<Vec<Toque>> {
+        if let Some(troca) = equivalente(c) {
+            let toques: Option<Vec<_>> = troca.chars().map(|c| self.toques(c)).collect();
+            return toques.map(|t| t.concat());
+        }
         if self == Self::Abnt2 {
             return teclas::toques(c);
         }
@@ -36,30 +40,66 @@ impl Teclado {
         })
     }
 
-    /// Adapta o texto para que o computador controlado receba o original.
-    pub(super) fn preparar(self, texto: String) -> String {
-        if self == Self::Abnt2 {
-            return texto;
-        }
+    /// Adapta o texto para que o computador controlado receba o original, ou o
+    /// mais perto disso. Devolve também quantos caracteres não têm como ser
+    /// digitados e vão ficar de fora.
+    pub(super) fn preparar(self, texto: &str) -> (String, usize) {
         let mut saida = String::with_capacity(texto.len());
-        for c in texto.chars() {
-            let c = match c {
-                '‘' | '’' => '\'',
-                '“' | '”' => '"',
-                '–' | '—' => '-',
-                _ => c,
-            };
-            if let Some((morta, base)) = acentuada(c) {
-                saida.extend([morta, base]);
-            } else if e_morta(c) {
-                // O espaço solta a tecla morta como caractere comum.
-                saida.extend([c, ' ']);
-            } else {
-                saida.push(c);
+        let mut fora = 0;
+        for original in texto.chars() {
+            let mut troca = [0; 4];
+            let troca = equivalente(original).unwrap_or_else(|| original.encode_utf8(&mut troca));
+            for c in troca.chars() {
+                if !self.colavel(c) {
+                    fora += 1;
+                    continue;
+                }
+                match (self, acentuada(c)) {
+                    (Self::UsInternacional, Some((morta, base))) => saida.extend([morta, base]),
+                    // O espaço solta a tecla morta como caractere comum.
+                    (Self::UsInternacional, None) if e_morta(c) => saida.extend([c, ' ']),
+                    _ => saida.push(c),
+                }
             }
         }
-        saida
+        (saida, fora)
     }
+
+    /// Se o `/hid/print` consegue digitar `c` com o keymap deste layout.
+    fn colavel(self, c: char) -> bool {
+        match self {
+            // O `₢` não está no keymap `pt-br` do kvmd.
+            Self::Abnt2 => c != '₢' && teclas::toques(c).is_some(),
+            // O keymap `en-us` do kvmd só tem ASCII: `€ ° § ¿` ficam de fora
+            // aqui, apesar de o teclado US-Internacional os ter no AltGr.
+            Self::UsInternacional => matches!(c, ' '..='~' | '\n' | '\t') || acentuada(c).is_some(),
+        }
+    }
+}
+
+/// Caracteres tipográficos que nenhum dos teclados tem, trocados pelo texto
+/// simples correspondente. Os invisíveis somem.
+fn equivalente(c: char) -> Option<&'static str> {
+    Some(match c {
+        // Espaços não separáveis e de larguras especiais.
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => " ",
+        // Hífen opcional, largura zero e marca de ordem de bytes.
+        '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' => "",
+        '\r' | '\u{2028}' | '\u{2029}' => "\n",
+        '‘' | '’' | '‚' | '′' => "'",
+        '“' | '”' | '„' | '″' | '«' | '»' => "\"",
+        '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' => "-",
+        '•' | '‣' | '◦' | '▪' | '●' => "-",
+        '…' => "...",
+        '→' => "->",
+        '←' => "<-",
+        '↔' => "<->",
+        '⇒' => "=>",
+        '≤' => "<=",
+        '≥' => ">=",
+        '≠' => "!=",
+        _ => return None,
+    })
 }
 
 /// Teclas mortas do US-Internacional.
@@ -87,7 +127,7 @@ mod testes {
     use super::*;
 
     fn us(texto: &str) -> String {
-        Teclado::UsInternacional.preparar(texto.to_owned())
+        Teclado::UsInternacional.preparar(texto).0
     }
 
     #[test]
@@ -136,6 +176,27 @@ mod testes {
 
     #[test]
     fn abnt2_nao_altera() {
-        assert_eq!(Teclado::Abnt2.preparar("Ação 'x'".to_owned()), "Ação 'x'");
+        assert_eq!(Teclado::Abnt2.preparar("Ação 'x'"), ("Ação 'x'".to_owned(), 0));
+    }
+
+    #[test]
+    fn tipografia_vira_texto_simples() {
+        let original = "a\u{a0}b\u{202f}c… • d → e\u{200b}f\r\n";
+        for layout in [Teclado::Abnt2, Teclado::UsInternacional] {
+            // O `\r\n` já chega como `\n`; um `\r` solto também é quebra de linha.
+            let (texto, fora) = layout.preparar(&original.replace("\r\n", "\r"));
+            assert_eq!((texto.as_str(), fora), ("a b c... - d -> ef\n", 0));
+        }
+        assert_eq!(Teclado::UsInternacional.toques('…').map(|t| t.len()), Some(3));
+        assert_eq!(Teclado::Abnt2.toques('\u{a0}'), Teclado::Abnt2.toques(' '));
+    }
+
+    #[test]
+    fn conta_o_que_fica_de_fora() {
+        assert_eq!(
+            Teclado::UsInternacional.preparar("1€ 2° § ¿ ´ 😀 é"),
+            ("1 2     'e".to_owned(), 6)
+        );
+        assert_eq!(Teclado::Abnt2.preparar("§° ₢ 😀 ã"), ("§°   ã".to_owned(), 2));
     }
 }

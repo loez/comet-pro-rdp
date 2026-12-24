@@ -13,6 +13,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tracing::warn;
 
 const PRAZO: Duration = Duration::from_secs(10);
 /// A digitação de um texto longo demora mais que as outras chamadas.
@@ -127,11 +128,16 @@ pub async fn sair(socket: &Path, token: &str) -> anyhow::Result<()> {
 }
 
 pub async fn digitar(socket: &Path, token: &str, texto: String, teclado: Teclado) -> anyhow::Result<()> {
+    let (texto, fora) = teclado.preparar(&texto);
+    if fora > 0 {
+        // Só a quantidade: o texto copiado nunca vai para o log.
+        warn!(caracteres = fora, "caracteres sem tecla no layout ficaram de fora");
+    }
     com_token(
         socket,
         &format!("/hid/print?keymap={}&limit=0&slow=true", teclado.keymap()),
         token,
-        teclado.preparar(texto).into(),
+        texto.into(),
         PRAZO_DIGITACAO,
     )
     .await
