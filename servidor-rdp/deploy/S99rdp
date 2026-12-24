@@ -1,0 +1,98 @@
+#!/bin/sh
+# Autostart do servidor RDP no Comet Pro. Rodado pelo S99custom do firmware.
+BASE="${RDP_BASE:-/userdata/rdp}"
+CONF="${RDP_CONF:-/etc/kvmd/user/rdp}"
+PID="${RDP_PID:-/var/run/rdp.pid}"
+LOG="${RDP_LOG:-/tmp/rdp.log}"
+LOG_MAX="${RDP_LOG_MAX:-524288}"
+PORTA=3389
+
+# Só redes privadas e o Tailscale; barra qualquer endereço público.
+firewall() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    iptables -N RDP_LAN 2>/dev/null || iptables -F RDP_LAN
+    for rede in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        iptables -A RDP_LAN -s "$rede" -j ACCEPT
+    done
+    # 100.64/10 também é usado por operadoras: vale só pela interface do Tailscale.
+    iptables -A RDP_LAN -i tailscale0 -s 100.64.0.0/10 -j ACCEPT
+    iptables -A RDP_LAN -j DROP
+    iptables -C INPUT -p tcp --dport $PORTA -j RDP_LAN 2>/dev/null ||
+        iptables -I INPUT -p tcp --dport $PORTA -j RDP_LAN
+}
+
+sem_firewall() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    iptables -D INPUT -p tcp --dport $PORTA -j RDP_LAN 2>/dev/null
+    iptables -F RDP_LAN 2>/dev/null
+    iptables -X RDP_LAN 2>/dev/null
+}
+
+ativo() {
+    [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null
+}
+
+# Passou do limite: guarda em .1 e esvazia. Copia em vez de mover porque o
+# servidor continua com o arquivo aberto (em modo de acréscimo).
+girar_log() {
+    [ -f "$LOG" ] || return 0
+    [ "$(wc -c <"$LOG")" -gt "$LOG_MAX" ] || return 0
+    cp "$LOG" "$LOG.1"
+    : >"$LOG"
+}
+
+iniciar() {
+    [ -x "$BASE/servidor-rdp" ] || return 0
+    ativo && return 0
+    firewall
+    # Supervisor em segundo plano: o boot não espera.
+    (
+        filho=
+        trap '[ -n "$filho" ] && kill "$filho" 2>/dev/null; exit 0' TERM INT
+        while :; do
+            girar_log
+            "$BASE/servidor-rdp" --config "$CONF/config" >>"$LOG" 2>&1 &
+            filho=$!
+            # O log também é limitado enquanto o mesmo processo roda.
+            while kill -0 "$filho" 2>/dev/null; do
+                sleep 5 &
+                wait $!
+                girar_log
+            done
+            wait "$filho"
+            saida=$?
+            filho=
+            echo "$(date '+%F %T') S99rdp: o servidor saiu com código $saida" >>"$LOG"
+            sleep 5 &
+            wait $!
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    echo $! >"$PID"
+}
+
+parar() {
+    ativo && kill "$(cat "$PID")"
+    rm -f "$PID"
+    sem_firewall
+}
+
+case "${1:-start}" in
+    start)
+        iniciar
+        ;;
+    stop)
+        parar
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    status)
+        if ativo; then echo "rodando"; else echo "parado"; exit 1; fi
+        ;;
+    *)
+        echo "uso: $0 start|stop|restart|status" >&2
+        exit 2
+        ;;
+esac

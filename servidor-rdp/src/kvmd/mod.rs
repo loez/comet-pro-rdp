@@ -1,0 +1,301 @@
+//! Cliente do kvmd: login, websocket de teclado e mouse e digitação de texto.
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use ironrdp_server::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::comum::Dimensoes;
+
+mod teclado;
+mod conversor;
+mod http;
+mod sessao;
+mod teclas;
+
+use conversor::Evento;
+pub use teclado::Teclado;
+
+#[derive(Debug, Clone)]
+pub struct OpcoesEntrada {
+    /// Unidades de rolagem HID por clique da roda.
+    pub rolagem: u8,
+    /// Taxa do H.264 pedida ao kvmd, em kbit/s; `0` não altera.
+    pub bitrate: u32,
+    /// Layout do computador controlado.
+    pub teclado: Teclado,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResultadoLogin {
+    Aceito,
+    Recusado,
+    DoisPassos,
+    Bloqueado { segundos: u64 },
+}
+
+type Acao = Arc<dyn Fn() + Send + Sync>;
+
+/// Sem socket, apenas registra os eventos (modo de teste sem kvmd).
+#[derive(Clone)]
+pub struct Kvmd {
+    interno: Arc<Interno>,
+}
+
+struct Interno {
+    socket: Option<PathBuf>,
+    tela: Dimensoes,
+    opcoes: OpcoesEntrada,
+    atual: Mutex<Option<Ativa>>,
+    proxima: AtomicU64,
+    colar: Mutex<Option<Acao>>,
+    quedas: Mutex<Vec<Acao>>,
+}
+
+struct Ativa {
+    id: u64,
+    eventos: mpsc::UnboundedSender<Evento>,
+    token: watch::Receiver<Option<String>>,
+    /// Soltar este emissor manda a tarefa encerrar.
+    parar: oneshot::Sender<()>,
+    tarefa: JoinHandle<()>,
+}
+
+/// Um pânico com o cadeado preso não deve impedir as próximas sessões.
+fn travar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum Login {
+    Aberta(Box<sessao::Aberta>),
+    Negado(ResultadoLogin),
+}
+
+impl Kvmd {
+    pub fn novo(socket: Option<PathBuf>, tela: Dimensoes, opcoes: OpcoesEntrada) -> Self {
+        let interno = Interno {
+            socket,
+            tela,
+            opcoes,
+            atual: Mutex::default(),
+            proxima: AtomicU64::new(1),
+            colar: Mutex::default(),
+            quedas: Mutex::default(),
+        };
+        Self {
+            interno: Arc::new(interno),
+        }
+    }
+
+    /// Faz login e abre a sessão de websocket (`/ws?stream=1`), que também
+    /// mantém o streamer ligado. Substitui uma sessão anterior.
+    pub async fn entrar(&self, usuario: &str, senha: &str, ip: IpAddr) -> anyhow::Result<ResultadoLogin> {
+        self.sair().await;
+        let Some(socket) = self.socket() else {
+            self.iniciar(sessao::registrar);
+            return Ok(ResultadoLogin::Aceito);
+        };
+        match abrir(socket, usuario.to_owned(), senha.to_owned(), ip).await? {
+            Login::Aberta(aberta) => {
+                self.iniciar(|kvmd, pontas| sessao::conduzir(kvmd, *aberta, pontas));
+                Ok(ResultadoLogin::Aceito)
+            }
+            Login::Negado(resultado) => Ok(resultado),
+        }
+    }
+
+    /// Como [`Self::entrar`], mas sem esperar: a entrada recebida enquanto o
+    /// login corre fica na fila. Se falhar, conta como queda do kvmd.
+    /// Precisa ser chamado dentro do runtime do tokio.
+    pub fn entrar_em_segundo_plano(&self, usuario: String, senha: String, ip: IpAddr) {
+        self.encerrar();
+        match self.socket() {
+            None => self.iniciar(sessao::registrar),
+            Some(socket) => self.iniciar(|kvmd, mut pontas| async move {
+                let login = tokio::select! {
+                    biased;
+                    _ = &mut pontas.parar => return,
+                    login = abrir(socket, usuario, senha, ip) => login,
+                };
+                match login {
+                    Ok(Login::Aberta(aberta)) => sessao::conduzir(kvmd, *aberta, pontas).await,
+                    Ok(Login::Negado(resultado)) => {
+                        warn!(?resultado, "o kvmd recusou a credencial configurada");
+                        kvmd.avisar_queda(pontas.id);
+                    }
+                    Err(erro) => {
+                        warn!(erro = %format_args!("{erro:#}"), "sem sessão no kvmd");
+                        kvmd.avisar_queda(pontas.id);
+                    }
+                }
+            }),
+        }
+    }
+
+    fn iniciar<F>(&self, tarefa: impl FnOnce(Kvmd, sessao::Pontas) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let id = self.interno.proxima.fetch_add(1, Ordering::Relaxed);
+        let (eventos, receptor) = mpsc::unbounded_channel();
+        let (parar, parada) = oneshot::channel();
+        let (publicar, token) = watch::channel(None);
+        let pontas = sessao::Pontas {
+            id,
+            eventos: receptor,
+            parar: parada,
+            token: publicar,
+        };
+        // O cadeado fica preso até a sessão estar registrada, para uma queda
+        // imediata não passar despercebida.
+        let mut atual = travar(&self.interno.atual);
+        let tarefa = tokio::spawn(tarefa(self.clone(), pontas));
+        *atual = Some(Ativa {
+            id,
+            eventos,
+            token,
+            parar,
+            tarefa,
+        });
+    }
+
+    /// Manda a sessão atual encerrar sem esperar por ela.
+    pub fn encerrar(&self) {
+        travar(&self.interno.atual).take();
+    }
+
+    /// Solta teclas e botões, fecha o websocket e encerra o login.
+    pub async fn sair(&self) {
+        let ativa = travar(&self.interno.atual).take();
+        if let Some(Ativa { parar, tarefa, .. }) = ativa {
+            drop(parar);
+            if tokio::time::timeout(Duration::from_secs(12), tarefa).await.is_err() {
+                warn!("a sessão no kvmd demorou a encerrar");
+            }
+        }
+    }
+
+    pub fn entrada(&self) -> EntradaKvmd {
+        EntradaKvmd { kvmd: self.clone() }
+    }
+
+    /// Digita um texto no computador controlado (`/hid/print`). Encerrar a
+    /// sessão interrompe a digitação.
+    pub async fn digitar(&self, texto: &str) -> anyhow::Result<()> {
+        let Some(socket) = self.socket() else {
+            debug!(bytes = texto.len(), "digitação ignorada: sem kvmd");
+            return Ok(());
+        };
+        let mut token = travar(&self.interno.atual)
+            .as_ref()
+            .map(|a| a.token.clone())
+            .context("sem sessão no kvmd")?;
+        let valor = token
+            .wait_for(Option::is_some)
+            .await
+            .context("sessão encerrada")?
+            .clone()
+            .context("sem token")?;
+        let texto = texto.replace("\r\n", "\n");
+        tokio::select! {
+            resultado = http::digitar(&socket, &valor, texto, self.interno.opcoes.teclado) => resultado,
+            () = async { while token.changed().await.is_ok() {} } => anyhow::bail!("sessão encerrada"),
+        }
+    }
+
+    /// Chamado quando o atalho de colar é pressionado.
+    pub fn ao_pedir_colagem(&self, acao: Arc<dyn Fn() + Send + Sync>) {
+        *travar(&self.interno.colar) = Some(acao);
+    }
+
+    /// Registra quem precisa saber que a sessão no kvmd se perdeu sozinha (o
+    /// kvmd caiu, reiniciou ou recusou o login em segundo plano). A sessão RDP
+    /// deve ser encerrada.
+    pub fn ao_cair(&self, acao: Arc<dyn Fn() + Send + Sync>) {
+        travar(&self.interno.quedas).push(acao);
+    }
+
+    fn avisar_queda(&self, id: u64) {
+        {
+            let mut atual = travar(&self.interno.atual);
+            if atual.as_ref().is_none_or(|a| a.id != id) {
+                return;
+            }
+            atual.take();
+        }
+        info!("encerrando a sessão RDP por falta do kvmd");
+        let acoes = travar(&self.interno.quedas).clone();
+        for acao in acoes {
+            acao();
+        }
+    }
+
+    fn colar(&self) {
+        let acao = travar(&self.interno.colar).clone();
+        if let Some(acao) = acao {
+            acao();
+        }
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        self.interno.socket.clone()
+    }
+
+    fn tela(&self) -> (u16, u16) {
+        self.interno.tela.obter()
+    }
+
+    fn opcoes(&self) -> &OpcoesEntrada {
+        &self.interno.opcoes
+    }
+}
+
+async fn abrir(socket: PathBuf, usuario: String, senha: String, ip: IpAddr) -> anyhow::Result<Login> {
+    let token = match http::entrar(&socket, &usuario, &senha, ip).await? {
+        http::Autenticacao::Token(token) => token,
+        http::Autenticacao::Recusado => return Ok(Login::Negado(ResultadoLogin::Recusado)),
+        http::Autenticacao::DoisPassos => {
+            warn!("o kvmd exige aprovação em dois passos, que o serviço não atende");
+            return Ok(Login::Negado(ResultadoLogin::DoisPassos));
+        }
+        http::Autenticacao::Bloqueado { segundos } => {
+            return Ok(Login::Negado(ResultadoLogin::Bloqueado { segundos }));
+        }
+    };
+    match http::abrir_canal(&socket, &token).await {
+        Ok(canal) => Ok(Login::Aberta(Box::new(sessao::Aberta { canal, token }))),
+        Err(erro) => {
+            let _ = http::sair(&socket, &token).await;
+            Err(erro)
+        }
+    }
+}
+
+pub struct EntradaKvmd {
+    kvmd: Kvmd,
+}
+
+impl EntradaKvmd {
+    fn enfileirar(&self, evento: Evento) {
+        if let Some(ativa) = travar(&self.kvmd.interno.atual).as_ref() {
+            let _ = ativa.eventos.send(evento);
+        }
+    }
+}
+
+impl RdpServerInputHandler for EntradaKvmd {
+    fn keyboard(&mut self, evento: KeyboardEvent) {
+        self.enfileirar(Evento::Teclado(evento));
+    }
+
+    fn mouse(&mut self, evento: MouseEvent) {
+        self.enfileirar(Evento::Rato(evento));
+    }
+}

@@ -1,0 +1,321 @@
+**English** | [Português (Brasil)](README.pt-BR.md)
+
+# RDP server for the GL.iNet Comet Pro
+
+A small RDP server that runs **inside** the GL.iNet Comet Pro (GL-RM10) KVM, so
+you can use the computer attached to it from an RDP client instead of the web
+interface. It forwards the H.264 stream the device already produces, without
+re-encoding, and sends keyboard and mouse input to `kvmd`, the device's KVM
+service.
+
+> [!WARNING]
+> **Experimental.** Tested on **a single** Comet Pro (firmware 1.10.3, NLA mode,
+> 1080p60). The service runs as **root** and gives full control of the computer
+> attached to the Comet. The code has not had an independent security audit.
+> [Back up your device](#back-up-the-factory-partition-first) before installing.
+> Use at your own risk; there is no warranty.
+
+This is an independent project. It is **not affiliated with or endorsed by
+GL.iNet**.
+
+## What works and what doesn't
+
+Confirmed on the device:
+
+- Video (1080p60), keyboard and mouse.
+- Pasting text from the client (a link was tested).
+
+Implemented, but **not confirmed**:
+
+- Audio: the server sends it, but playback on the client was not checked.
+- TLS mode (NLA is the only mode tried on the device).
+- Access over the Comet's Tailscale from outside the home network.
+
+Not supported:
+
+- Copying from the controlled computer to the client.
+- File transfer.
+- More than one session at a time.
+
+## Client compatibility
+
+The client must support H.264 (AVC420) over the RDP graphics pipeline. A client
+that does not is disconnected.
+
+| Client | Status |
+|---|---|
+| Windows App on macOS | Worked: picture, keyboard, mouse, pasting a link. The login has **not been re-confirmed** since the latest security update. |
+| Windows App on Android | **Does not work**: it does not accept H.264, so the server disconnects it. |
+| `mstsc` (Windows Remote Desktop) | Not tested. |
+| Any other client | Not tested. |
+
+## Requirements
+
+**On the Comet Pro**
+
+- Firmware 1.10.3 (the only one tested; the installer does not check it).
+- SSH access as `root` with your key in `/root/.ssh/authorized_keys`.
+- Two-step login turned off: the service cannot complete it.
+
+**On the computer that installs** (tested on macOS only)
+
+- Rust 1.94 or newer via `rustup`, with the `aarch64-unknown-linux-musl` target.
+- `zig` and `cargo-zigbuild`.
+- `ssh` and `scp`.
+
+**On the controlled computer**
+
+- 1080p60 output (on the Comet, EDID "1920x1080/ASUS/60Hz").
+- If colors look washed out, set the output to full-range RGB (0-255).
+
+## Installation
+
+1. [Back up the `factory` partition](#back-up-the-factory-partition-first).
+2. Install the build tools:
+
+   ```sh
+   rustup target add aarch64-unknown-linux-musl
+   cargo install cargo-zigbuild    # and install zig, e.g. brew install zig
+   ```
+
+3. Copy your SSH key to the Comet:
+
+   ```sh
+   ssh-copy-id root@<comet-ip>
+   ```
+
+4. From the root of this repository, run the installer:
+
+   ```sh
+   ./servidor-rdp/deploy/instalar.sh <comet-ip>              # NLA, us-intl keyboard
+   ./servidor-rdp/deploy/instalar.sh <comet-ip> nla abnt2    # NLA, ABNT2 keyboard
+   ./servidor-rdp/deploy/instalar.sh <comet-ip> tls          # TLS mode
+   ```
+
+   The script builds a static binary, copies it to the Comet and starts the
+   service, which also starts again when the device boots. Its prompts are in
+   Portuguese. In NLA mode it asks, in this order, for a new RDP password (twice,
+   at least 12 characters) and the current Comet `admin` password.
+
+5. In your RDP client, connect to `<comet-ip>` (port 3389). The certificate is
+   self-signed, so the client will warn you.
+
+Running the installer again replaces the program and the configuration.
+
+## Usage
+
+### Login modes
+
+| Mode | User in the client | Stored on the device |
+|---|---|---|
+| `nla` (default) | `comet`, with the RDP password | the RDP password and the Comet `admin` password, in files only `root` can read |
+| `tls` (not tested) | `admin`, with the Comet password | no password |
+
+On the tested firmware, the Comet `admin` password is also the `root` password.
+In NLA mode, reinstall after changing it.
+
+### Shortcuts
+
+| Keys | Effect |
+|---|---|
+| Ctrl+Alt+Insert or Ctrl+Alt+Shift+V | Types the client's copied text on the controlled computer |
+| Ctrl+Alt+End | Sends Delete (so you can produce Ctrl+Alt+Del) |
+
+Pasting is simulated typing, not a real clipboard: plain text only, up to
+4096 bytes (UTF-8). Longer text is ignored entirely.
+
+### Keyboard layout
+
+The third argument of the installer tells the server which layout the
+**controlled computer** uses. If it does not match, pasted text comes out wrong.
+
+- `us-intl` (installer default): Windows "United States-International".
+- `abnt2`: Brazilian ABNT2.
+
+No other layouts are supported for pasting. Text sent by a client as Unicode
+characters (as some on-screen keyboards do) is always typed assuming ABNT2.
+
+### Troubleshooting
+
+On the Comet:
+
+```sh
+/etc/kvmd/user/scripts/S99rdp status     # also: restart, stop
+cat /tmp/rdp.log
+```
+
+Log messages are in Portuguese. The log is lost when the Comet reboots.
+
+- **Disconnects right after connecting:** check the log. Common causes are a
+  client without H.264 support or a wrong Comet password stored in NLA mode.
+- **No picture:** check that the web interface has not switched the video to
+  H.265; the server needs H.264.
+
+## Back up the factory partition first
+
+The `factory` partition holds data unique to your unit (MAC address, serial
+number, certificate) and **is not part of the official firmware**. Copy at least
+this partition and verify the copy:
+
+```sh
+# confirm that mmcblk0p9 is "factory" before copying
+ssh root@<comet-ip> 'grep PARTNAME /sys/class/block/mmcblk0p9/uevent'
+ssh root@<comet-ip> 'dd if=/dev/mmcblk0p9 bs=64k' > factory.img
+# the two checksums must match
+ssh root@<comet-ip> 'sha256sum /dev/mmcblk0p9'; shasum -a 256 factory.img
+```
+
+The file contains secrets: keep it encrypted and **never publish it**.
+
+## Full backup of the device
+
+Recommended before installing anything. It only **reads** from the Comet and takes
+a few minutes on a local network (about 2.5 GB). Close the Web interface first.
+
+Valid for the **RM10 (Comet Pro) on firmware 1.10.3**. Check the first command:
+continue only if it prints `4816896` / `factory` and `4818944` / `media`. Other
+models and versions may use a different layout.
+
+```sh
+mkdir -p comet-backup && cd comet-backup && chmod 700 . && umask 077
+IP=<comet-ip>
+
+# 1) check the partition table
+ssh root@$IP 'for p in /sys/class/block/mmcblk0p9 /sys/class/block/mmcblk0p10; do cat $p/start; grep PARTNAME $p/uevent; done'
+
+# 2) copy
+ssh root@$IP 'sync; dd if=/dev/mmcblk0 bs=1M count=2353' > emmc_start.img
+ssh root@$IP 'dd if=/dev/mmcblk0p9 bs=64k' > factory.img
+ssh root@$IP 'dd if=/dev/mmcblk0boot0 bs=1M' > boot0.img
+ssh root@$IP 'dd if=/dev/mmcblk0boot1 bs=1M' > boot1.img
+ssh root@$IP 'tar -C /userdata --exclude=./media -czf - .' > userdata_files.tar.gz
+
+# 3) verify: the first three checksums must match
+ssh root@$IP 'sha256sum /dev/mmcblk0p9'; shasum -a 256 factory.img
+dd if=emmc_start.img bs=1048576 skip=2352 count=1 2>/dev/null | shasum -a 256
+ls -l emmc_start.img          # 2467299328 bytes
+tar -tzf userdata_files.tar.gz > /dev/null && echo ok
+shasum -a 256 *.img *.tar.gz > SHA256SUMS
+```
+
+- `emmc_start.img` holds everything up to the `media` partition: partition table,
+  bootloaders, system, data and `factory`.
+- `media` (your ISO images, about 27 GB) is not included; copy those files
+  separately if you need them.
+- `userdata` is in use while being copied, so the file archive complements the raw
+  image.
+- The files contain passwords, keys and device secrets. Keep them encrypted, keep
+  a second copy elsewhere and **never publish them**.
+- **Restoring was never tested by this project.** To recover a device, start with
+  GL.iNet's official
+  [U-Boot recovery](https://docs.gl-inet.com/kvm/en/faq/how_to_unbrick_kvm_via_u-boot/).
+  Writing raw images to the eMMC by hand can brick the device. Do not rely on
+  Loader mode to read a backup: it can return invalid data without any error.
+
+## Uninstall
+
+```sh
+./servidor-rdp/deploy/desinstalar.sh --simular <comet-ip>        # dry run
+./servidor-rdp/deploy/desinstalar.sh <comet-ip>                  # asks, then removes
+./servidor-rdp/deploy/desinstalar.sh --sim <comet-ip>            # does not ask
+./servidor-rdp/deploy/desinstalar.sh --remover-chave <comet-ip>  # also removes your SSH key
+```
+
+It stops the server, removes what this project created on the Comet (program,
+configuration, passwords, certificate, autostart script, firewall rules,
+temporary files) and reports anything left over.
+
+Your SSH key stays unless you pass `--remover-chave`. If it is the only key on
+the device, the script warns you and requires typed confirmation; after that,
+SSH access is by password only.
+
+Not reverted: `kvmd` settings changed on each connection (mouse mode, WebRTC
+video, bitrate; reboot the Comet and set them in the web interface, factory
+bitrate being 2000 kbps), any EDID you chose, and the keyboard layout of the
+controlled computer. Details (in Portuguese):
+[servidor-rdp/LEIAME.md](servidor-rdp/LEIAME.md#desinstalar).
+
+## Security
+
+- **Do not expose port 3389 to the Internet.** Use it on your local network or
+  over Tailscale. The startup script uses `iptables` to accept only private
+  networks and Tailscale.
+- In NLA mode, passwords are stored on the device in plain text, readable only by
+  `root`. TLS mode stores none.
+- The certificate is self-signed, so the client cannot verify the server's
+  identity on the first connection.
+- Failed logins are rate limited: 5 failures in 10 minutes block an address for
+  10 minutes, and 30 in total block everyone. Someone already on your network can
+  use this to lock you out for a while.
+- Pick a password used nowhere else for RDP.
+
+## Known limitations
+
+- In Windows App on macOS, saturated colors look slightly different: it appears
+  to decode BT.709 video as BT.601. They are correct in the web interface.
+- An idle connection can hold the only session slot for up to 45 seconds, which
+  is also the time limit for authenticating.
+- A dependency (`picky-krb`) is shipped as a patched copy in
+  `servidor-rdp/vendor/` until a fixed version is released.
+- If `iptables` is missing or fails, the service still starts, without the filter.
+
+## Development
+
+The source is in [`servidor-rdp/`](servidor-rdp/) (Rust). Comments, messages and
+script options are in Portuguese. You can run it on macOS without a Comet; this
+needs `ffmpeg` (with libx264) and `python3`.
+
+```sh
+cd servidor-rdp
+export PATH="$(brew --prefix rustup)/bin:$PATH"   # if rustup came from Homebrew
+./scripts/gerar-video.sh                          # generates a test video
+cargo test
+RDP_SENHA='choose-one' cargo run                  # serves it on 127.0.0.1:3389, user comet
+./deploy/compilar.sh                              # static aarch64 binary
+```
+
+`cargo run -- --help x` lists the options. `examples/memsink_falso.rs` and
+`tests/kvmd_falso.py` imitate the device's video source and `kvmd`.
+
+## Acknowledgements
+
+Thanks to the projects and people this one builds on.
+
+**What this server talks to**
+
+- [kvmd](https://github.com/pikvm/kvmd) and [ustreamer](https://github.com/pikvm/ustreamer),
+  from the PiKVM project (Maxim Devaev and contributors): the API and the video
+  shared-memory protocol.
+- [GLKVM](https://github.com/gl-inet/glkvm), GL.iNet's fork that runs on the device.
+
+**Libraries**
+
+- [IronRDP](https://github.com/Devolutions/IronRDP), [picky-rs](https://github.com/Devolutions/picky-rs)
+  and [sspi-rs](https://github.com/Devolutions/sspi-rs) (Devolutions)
+- [Tokio](https://github.com/tokio-rs/tokio), [Hyper](https://github.com/hyperium/hyper),
+  [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen),
+  [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite),
+  [Serde](https://github.com/serde-rs/json), [tracing](https://github.com/tokio-rs/tracing),
+  [anyhow](https://github.com/dtolnay/anyhow) and everything else listed in `Cargo.lock`
+
+**Tools used to build and test**
+
+[Rust](https://www.rust-lang.org), [Zig](https://ziglang.org),
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild),
+[FreeRDP](https://github.com/FreeRDP/FreeRDP), [FFmpeg](https://ffmpeg.org).
+
+**Projects consulted during research**
+
+[glkvm-open](https://github.com/wstock/glkvm-open),
+[Rackside-RM10](https://github.com/Rackside-KVM/Rackside-RM10),
+[glkvm-firmware](https://github.com/heidrickla/glkvm-firmware),
+[pikvm-rdp](https://github.com/diegodox/pikvm-rdp).
+
+**Written with**
+
+Code, tests and documentation were written with [Claude Code](https://claude.com/claude-code),
+by Anthropic.
+
+## License
+
+[GPL-3.0-or-later](LICENSE). Copyright (C) 2026 Luiz Mello.

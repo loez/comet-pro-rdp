@@ -1,0 +1,510 @@
+//! Máquina de estados que transforma eventos do RDP em mensagens do kvmd.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
+use tracing::debug;
+
+use super::teclas::{self, Toque};
+
+#[derive(Debug)]
+pub enum Evento {
+    Teclado(KeyboardEvent),
+    Rato(MouseEvent),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saida {
+    Mensagem(Vec<u8>),
+    /// Atalho de colar; os modificadores já foram soltos antes.
+    Colar,
+}
+
+/// Junta movimentos consecutivos: só o último de cada sequência importa.
+pub fn juntar(eventos: Vec<Evento>) -> Vec<Evento> {
+    let mut juntos: Vec<Evento> = Vec::with_capacity(eventos.len());
+    for evento in eventos {
+        let movimento = matches!(evento, Evento::Rato(MouseEvent::Move { .. }));
+        match juntos.last_mut() {
+            Some(ultimo) if movimento && matches!(ultimo, Evento::Rato(MouseEvent::Move { .. })) => *ultimo = evento,
+            _ => juntos.push(evento),
+        }
+    }
+    juntos
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Leds {
+    caps: bool,
+    num: bool,
+}
+
+pub struct Conversor {
+    rolagem: u8,
+    teclas: BTreeSet<u16>,
+    botoes: BTreeSet<u16>,
+    /// Teclas enviadas como outra (Ctrl+Alt+End vira Delete).
+    trocadas: BTreeMap<u16, u16>,
+    /// Dentro da sequência E1 1D 45 da tecla Pause.
+    pausa: bool,
+    /// Tecla engolida pelo atalho de colar, à espera de ser solta.
+    atalho: Option<u16>,
+    resto_vertical: i32,
+    resto_horizontal: i32,
+    leds: Option<Leds>,
+    /// Sincronismo recebido antes de o kvmd informar os LEDs.
+    sincronismo: Option<Leds>,
+    saida: Vec<Saida>,
+}
+
+impl Conversor {
+    pub fn novo(rolagem: u8) -> Self {
+        Self {
+            rolagem,
+            teclas: BTreeSet::new(),
+            botoes: BTreeSet::new(),
+            trocadas: BTreeMap::new(),
+            pausa: false,
+            atalho: None,
+            resto_vertical: 0,
+            resto_horizontal: 0,
+            leds: None,
+            sincronismo: None,
+            saida: Vec::new(),
+        }
+    }
+
+    pub fn converter(&mut self, evento: Evento, tela: (u16, u16)) -> Vec<Saida> {
+        match evento {
+            Evento::Teclado(evento) => self.teclado(evento),
+            Evento::Rato(evento) => self.rato(evento, tela),
+        }
+        std::mem::take(&mut self.saida)
+    }
+
+    /// Estado dos LEDs do computador controlado, vindo do kvmd.
+    pub fn leds(&mut self, caps: bool, num: bool) -> Vec<Saida> {
+        self.leds = Some(Leds { caps, num });
+        if let Some(desejado) = self.sincronismo.take() {
+            self.sincronizar(desejado);
+        }
+        std::mem::take(&mut self.saida)
+    }
+
+    /// Solta tudo o que estiver apertado.
+    pub fn soltar_tudo(&mut self) -> Vec<Saida> {
+        self.soltar();
+        std::mem::take(&mut self.saida)
+    }
+
+    fn mensagem(&mut self, bytes: Vec<u8>) {
+        self.saida.push(Saida::Mensagem(bytes));
+    }
+
+    fn soltar(&mut self) {
+        for codigo in std::mem::take(&mut self.teclas) {
+            self.mensagem(teclas::msg_tecla(codigo, false));
+        }
+        for codigo in std::mem::take(&mut self.botoes) {
+            self.mensagem(teclas::msg_botao(codigo, false));
+        }
+        self.trocadas.clear();
+        self.pausa = false;
+        self.atalho = None;
+    }
+
+    fn tocar(&mut self, codigo: u16) {
+        self.mensagem(teclas::msg_tecla(codigo, true));
+        self.mensagem(teclas::msg_tecla(codigo, false));
+    }
+
+    fn apertar(&mut self, codigo: u16) {
+        // Repetições do cliente não passam: o alvo faz a própria repetição.
+        if self.teclas.insert(codigo) {
+            self.mensagem(teclas::msg_tecla(codigo, true));
+        }
+    }
+
+    fn liberar(&mut self, codigo: u16) {
+        if self.teclas.remove(&codigo) {
+            self.mensagem(teclas::msg_tecla(codigo, false));
+        }
+    }
+
+    fn ctrl_e_alt(&self) -> bool {
+        let tem = |a, b| self.teclas.contains(&a) || self.teclas.contains(&b);
+        tem(teclas::LCTRL, teclas::RCTRL) && tem(teclas::LALT, teclas::ALTGR)
+    }
+
+    fn teclado(&mut self, evento: KeyboardEvent) {
+        match evento {
+            KeyboardEvent::Pressed {
+                code,
+                extended,
+                extended1,
+            } => self.tecla(code, extended, extended1, true),
+            KeyboardEvent::Released {
+                code,
+                extended,
+                extended1,
+            } => self.tecla(code, extended, extended1, false),
+            KeyboardEvent::UnicodePressed(unidade) => self.unicode(unidade),
+            KeyboardEvent::UnicodeReleased(_) => {}
+            KeyboardEvent::Synchronize(flags) => {
+                self.soltar();
+                // MS-RDPBCGR 2.2.8.1.1.3.1.1.5: NumLock é 0x2, CapsLock é 0x4.
+                let desejado = Leds {
+                    num: flags.bits() & 0x2 != 0,
+                    caps: flags.bits() & 0x4 != 0,
+                };
+                if self.leds.is_some() {
+                    self.sincronizar(desejado);
+                } else {
+                    self.sincronismo = Some(desejado);
+                }
+            }
+        }
+    }
+
+    fn sincronizar(&mut self, desejado: Leds) {
+        let Some(atual) = self.leds else { return };
+        if atual.caps != desejado.caps {
+            self.tocar(teclas::CAPS);
+        }
+        if atual.num != desejado.num {
+            self.tocar(teclas::NUMLOCK);
+        }
+        // Supõe que o toque fez efeito até o kvmd informar o contrário.
+        self.leds = Some(desejado);
+    }
+
+    fn tecla(&mut self, codigo: u8, estendido: bool, estendido1: bool, apertada: bool) {
+        if estendido1 {
+            if codigo == 0x1D && apertada {
+                self.pausa = true;
+            }
+            return;
+        }
+        if self.pausa && codigo == 0x45 && !estendido {
+            if apertada {
+                self.tocar(teclas::PAUSE);
+            } else {
+                self.pausa = false;
+            }
+            return;
+        }
+        let Some(evdev) = teclas::evdev(codigo, estendido) else {
+            debug!(codigo, estendido, "scancode ignorado");
+            return;
+        };
+
+        // Ctrl+Alt+Insert, ou Ctrl+Alt+Shift+V nos teclados sem Insert (Mac).
+        if self.atalho == Some(evdev) {
+            if !apertada {
+                self.atalho = None;
+            }
+            return;
+        }
+        let shift = self.teclas.contains(&teclas::LSHIFT) || self.teclas.contains(&teclas::RSHIFT);
+        if apertada && (evdev == teclas::INSERT || (evdev == teclas::V && shift)) && self.ctrl_e_alt() {
+            self.soltar();
+            self.atalho = Some(evdev);
+            self.saida.push(Saida::Colar);
+            return;
+        }
+
+        if apertada {
+            let enviado = if evdev == teclas::END && self.ctrl_e_alt() {
+                self.trocadas.insert(evdev, teclas::DELETE);
+                teclas::DELETE
+            } else {
+                self.trocadas.get(&evdev).copied().unwrap_or(evdev)
+            };
+            self.apertar(enviado);
+        } else {
+            let enviado = self.trocadas.remove(&evdev).unwrap_or(evdev);
+            self.liberar(enviado);
+        }
+    }
+
+    /// Texto vindo de teclado virtual: digitado no layout ABNT2 do alvo.
+    fn unicode(&mut self, unidade: u16) {
+        // Metades de par substituto não têm tecla; `from_u32` as rejeita.
+        let Some(caractere) = char::from_u32(u32::from(unidade)) else {
+            return;
+        };
+        let Some(toques) = teclas::toques(caractere) else {
+            debug!("caractere sem tecla no ABNT2");
+            return;
+        };
+        // Só o que mudaria o caractere é solto por um instante: Shift e AltGr
+        // (com o Ctrl que o Windows junta a ele). Ctrl, Alt e Windows sozinhos
+        // indicam um atalho e continuam apertados.
+        let altgr_preso = self.teclas.contains(&teclas::ALTGR);
+        let presos: Vec<u16> = [teclas::LSHIFT, teclas::RSHIFT, teclas::ALTGR, teclas::LCTRL]
+            .into_iter()
+            .filter(|&m| self.teclas.contains(&m) && (m != teclas::LCTRL || altgr_preso))
+            .collect();
+        for &codigo in &presos {
+            self.mensagem(teclas::msg_tecla(codigo, false));
+        }
+        let caps = self.leds.is_some_and(|l| l.caps);
+        for Toque {
+            codigo,
+            mut shift,
+            altgr,
+        } in toques
+        {
+            // Com CapsLock, o alvo inverte o shift das letras.
+            let letra = !altgr && matches!(codigo, 16..=25 | 30..=39 | 44..=50);
+            shift ^= caps && letra;
+            let modificadores = [(shift, teclas::LSHIFT), (altgr, teclas::ALTGR)];
+            for (usar, m) in modificadores {
+                if usar {
+                    self.mensagem(teclas::msg_tecla(m, true));
+                }
+            }
+            self.tocar(codigo);
+            for (usar, m) in modificadores {
+                if usar {
+                    self.mensagem(teclas::msg_tecla(m, false));
+                }
+            }
+        }
+        for codigo in presos {
+            self.mensagem(teclas::msg_tecla(codigo, true));
+        }
+    }
+
+    fn posicao(&mut self, x: u16, y: u16, (largura, altura): (u16, u16)) {
+        self.mensagem(teclas::msg_posicao(
+            teclas::coordenada(x, largura),
+            teclas::coordenada(y, altura),
+        ));
+    }
+
+    fn botao(&mut self, botao: MouseButton, apertado: bool) {
+        let codigo = match botao {
+            MouseButton::Left => 272,
+            MouseButton::Right => 273,
+            MouseButton::Middle => 274,
+            MouseButton::X1 => 278,
+            MouseButton::X2 => 277,
+            _ => return,
+        };
+        if apertado {
+            self.botoes.insert(codigo);
+        } else {
+            self.botoes.remove(&codigo);
+        }
+        self.mensagem(teclas::msg_botao(codigo, apertado));
+    }
+
+    fn rato(&mut self, evento: MouseEvent, tela: (u16, u16)) {
+        match evento {
+            MouseEvent::Move { x, y } => self.posicao(x, y, tela),
+            MouseEvent::Button { x, y, button, pressed } => {
+                self.posicao(x, y, tela);
+                self.botao(button, pressed);
+            }
+            // Modo absoluto: o deslocamento relativo é ignorado.
+            MouseEvent::ButtonRel { button, pressed, .. } => self.botao(button, pressed),
+            MouseEvent::VerticalScroll { value } => self.rodar(0, i32::from(value)),
+            MouseEvent::HorizontalScroll { value } => self.rodar(i32::from(value), 0),
+            // Canal de entrada avançada (FreeRDP): as mesmas unidades em ponto
+            // fixo 16.16.
+            MouseEvent::Scroll { x, y } => self.rodar(x / 0x1_0000, y / 0x1_0000),
+            _ => {}
+        }
+    }
+
+    /// 120 unidades do RDP são um clique; o resto acumula.
+    fn rodar(&mut self, x: i32, y: i32) {
+        let unidades = i32::from(self.rolagem);
+        let passo = |resto: &mut i32, valor: i32| {
+            // Limite contra valores absurdos vindos da rede.
+            *resto += valor.clamp(-12_000, 12_000);
+            let cliques = *resto / 120;
+            *resto %= 120;
+            (cliques * unidades).clamp(-127, 127) as i8
+        };
+        let dx = passo(&mut self.resto_horizontal, x);
+        let dy = passo(&mut self.resto_vertical, y);
+        if dx != 0 || dy != 0 {
+            self.mensagem(teclas::msg_roda(dx, dy));
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::teclas::{msg_botao, msg_posicao, msg_roda, msg_tecla};
+    use super::*;
+
+    const TELA: (u16, u16) = (1920, 1080);
+
+    fn k(c: &mut Conversor, code: u8, extended: bool, apertada: bool) -> Vec<Saida> {
+        let evento = if apertada {
+            KeyboardEvent::Pressed {
+                code,
+                extended,
+                extended1: false,
+            }
+        } else {
+            KeyboardEvent::Released {
+                code,
+                extended,
+                extended1: false,
+            }
+        };
+        c.converter(Evento::Teclado(evento), TELA)
+    }
+
+    fn m(v: &[(u16, bool)]) -> Vec<Saida> {
+        v.iter().map(|&(c, a)| Saida::Mensagem(msg_tecla(c, a))).collect()
+    }
+
+    fn sinc(c: &mut Conversor, bits: u8) -> Vec<Saida> {
+        let flags = ironrdp_pdu::input::fast_path::SynchronizeFlags::from_bits_retain(bits);
+        c.converter(Evento::Teclado(KeyboardEvent::Synchronize(flags)), TELA)
+    }
+
+    #[test]
+    fn repeticao_nao_passa() {
+        let mut c = Conversor::novo(4);
+        assert_eq!(k(&mut c, 0x1E, false, true), m(&[(30, true)]));
+        assert_eq!(k(&mut c, 0x1E, false, true), vec![]);
+        assert_eq!(k(&mut c, 0x1E, false, false), m(&[(30, false)]));
+        assert_eq!(k(&mut c, 0x1E, false, false), vec![]);
+    }
+
+    #[test]
+    fn pause_nao_vaza_ctrl_nem_numlock() {
+        let mut c = Conversor::novo(4);
+        let mut saida = Vec::new();
+        for evento in [
+            KeyboardEvent::Pressed {
+                code: 0x1D,
+                extended: false,
+                extended1: true,
+            },
+            KeyboardEvent::Pressed {
+                code: 0x45,
+                extended: false,
+                extended1: false,
+            },
+            KeyboardEvent::Released {
+                code: 0x1D,
+                extended: false,
+                extended1: true,
+            },
+            KeyboardEvent::Released {
+                code: 0x45,
+                extended: false,
+                extended1: false,
+            },
+        ] {
+            saida.extend(c.converter(Evento::Teclado(evento), TELA));
+        }
+        assert_eq!(saida, m(&[(119, true), (119, false)]));
+        // Depois disso o NumLock volta a ser ele mesmo.
+        assert_eq!(k(&mut c, 0x45, false, true), m(&[(69, true)]));
+    }
+
+    #[test]
+    fn atalho_de_colar_solta_os_modificadores() {
+        let mut c = Conversor::novo(4);
+        k(&mut c, 0x1D, false, true);
+        k(&mut c, 0x38, false, true);
+        let mut esperado = m(&[(29, false), (56, false)]);
+        esperado.push(Saida::Colar);
+        assert_eq!(k(&mut c, 0x52, true, true), esperado);
+        // Repetição e soltura do Insert e dos modificadores não geram nada.
+        assert_eq!(k(&mut c, 0x52, true, true), vec![]);
+        assert_eq!(k(&mut c, 0x52, true, false), vec![]);
+        assert_eq!(k(&mut c, 0x1D, false, false), vec![]);
+        assert_eq!(k(&mut c, 0x52, true, true), m(&[(110, true)]));
+    }
+
+    #[test]
+    fn ctrl_alt_end_vira_delete() {
+        let mut c = Conversor::novo(4);
+        k(&mut c, 0x1D, false, true);
+        k(&mut c, 0x38, false, true);
+        assert_eq!(k(&mut c, 0x4F, true, true), m(&[(111, true)]));
+        assert_eq!(k(&mut c, 0x4F, true, false), m(&[(111, false)]));
+    }
+
+    #[test]
+    fn sincronismo_solta_tudo_e_ajusta_travas() {
+        let mut c = Conversor::novo(4);
+        k(&mut c, 0x2A, false, true);
+        // LEDs ainda desconhecidos: só solta e guarda o desejo.
+        assert_eq!(sinc(&mut c, 0x4), m(&[(42, false)]));
+        assert_eq!(c.leds(false, false), m(&[(58, true), (58, false)]));
+        assert_eq!(sinc(&mut c, 0x4), vec![]);
+        assert_eq!(sinc(&mut c, 0x6), m(&[(69, true), (69, false)]));
+    }
+
+    #[test]
+    fn unicode_com_tecla_morta_e_capslock() {
+        let mut c = Conversor::novo(4);
+        let u =
+            |c: &mut Conversor, ch: char| c.converter(Evento::Teclado(KeyboardEvent::UnicodePressed(ch as u16)), TELA);
+        assert_eq!(u(&mut c, 'ã'), m(&[(40, true), (40, false), (30, true), (30, false)]));
+        c.leds(true, false);
+        assert_eq!(u(&mut c, 'a'), m(&[(42, true), (30, true), (30, false), (42, false)]));
+        k(&mut c, 0x2A, false, true);
+        assert_eq!(u(&mut c, '1'), m(&[(42, false), (2, true), (2, false), (42, true)]));
+        // Ctrl preso continua preso: é um atalho.
+        k(&mut c, 0x2A, false, false);
+        k(&mut c, 0x1D, false, true);
+        assert_eq!(u(&mut c, '2'), m(&[(3, true), (3, false)]));
+    }
+
+    #[test]
+    fn roda_da_entrada_avancada_vem_em_ponto_fixo() {
+        let mut c = Conversor::novo(4);
+        let um_clique = MouseEvent::Scroll { x: 0, y: -120 * 0x1_0000 };
+        assert_eq!(c.converter(Evento::Rato(um_clique), TELA), m(&[]).into_iter().chain([Saida::Mensagem(msg_roda(0, -4))]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn roda_acumula_fracoes() {
+        let mut c = Conversor::novo(4);
+        let r = |c: &mut Conversor, value| c.converter(Evento::Rato(MouseEvent::VerticalScroll { value }), TELA);
+        assert_eq!(r(&mut c, 60), vec![]);
+        assert_eq!(r(&mut c, 60), vec![Saida::Mensagem(msg_roda(0, 4))]);
+        assert_eq!(r(&mut c, -120), vec![Saida::Mensagem(msg_roda(0, -4))]);
+        assert_eq!(r(&mut c, i16::MAX), vec![Saida::Mensagem(msg_roda(0, 127))]);
+    }
+
+    #[test]
+    fn botao_leva_a_posicao() {
+        let mut c = Conversor::novo(4);
+        let e = MouseEvent::Button {
+            x: 0,
+            y: 1079,
+            button: MouseButton::X1,
+            pressed: true,
+        };
+        assert_eq!(
+            c.converter(Evento::Rato(e), TELA),
+            vec![
+                Saida::Mensagem(msg_posicao(-32768, 32767)),
+                Saida::Mensagem(msg_botao(278, true))
+            ]
+        );
+        assert_eq!(c.soltar_tudo(), vec![Saida::Mensagem(msg_botao(278, false))]);
+    }
+
+    #[test]
+    fn movimentos_consecutivos_sao_juntados() {
+        let mover = |x| Evento::Rato(MouseEvent::Move { x, y: 0 });
+        let tecla = Evento::Teclado(KeyboardEvent::UnicodeReleased(0));
+        let juntos = juntar(vec![mover(1), mover(2), tecla, mover(3), mover(4)]);
+        assert_eq!(juntos.len(), 3);
+        assert!(matches!(juntos[0], Evento::Rato(MouseEvent::Move { x: 2, .. })));
+        assert!(matches!(juntos[2], Evento::Rato(MouseEvent::Move { x: 4, .. })));
+    }
+}

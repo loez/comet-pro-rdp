@@ -1,0 +1,112 @@
+# servidor-rdp
+
+Servidor RDP para rodar dentro do GL.iNet Comet Pro (GL-RM10): repassa o H.264
+do aparelho pelo canal gráfico (AVC420), sem recodificar, e leva teclado e mouse
+ao kvmd. Uso em rede local ou
+pelo Tailscale do próprio Comet; a porta 3389 não deve ser exposta à Internet.
+
+Testado num Comet Pro real em 24/12/2026 (firmware 1.10.3, modo NLA, Windows App
+no Mac). O modo TLS e o mstsc não foram testados.
+
+## Instalar no Comet
+
+Pré-requisitos no Comet: firmware 1.10.3, SSH com a sua chave em
+`/root/.ssh/authorized_keys`, e o backup feito (veja o [README](../README.md)).
+
+```sh
+./deploy/instalar.sh <ip-do-comet>        # nla: senha própria do RDP
+./deploy/instalar.sh <ip-do-comet> tls    # usuário e senha do Comet
+./deploy/instalar.sh <ip-do-comet> nla abnt2   # controlado em ABNT2
+```
+
+| Modo | Usuário no cliente | Fica gravado no aparelho |
+|---|---|---|
+| `nla` | `comet` | senha do RDP e senha do Comet (que também é a do root), só root lê |
+| `tls` | `admin` (o do Comet) | nenhuma senha |
+
+No modo `nla`, o instalador pede a senha nova do RDP duas vezes e recusa senhas
+com menos de 12 caracteres.
+
+O layout do computador controlado vem de `teclado` na configuração: `us-intl`
+("Estados Unidos (Internacional)", padrão do instalador) ou `abnt2`. Ele precisa
+ser o mesmo do sistema controlado, ou o texto colado sai trocado.
+
+No computador controlado: saída em 1080p60 (no Comet, EDID
+"1920x1080/ASUS/60Hz") e, se as cores saírem lavadas, RGB completo (0-255).
+
+## Desinstalar
+
+```sh
+./deploy/desinstalar.sh --simular <ip-do-comet>        # só mostra o que faria
+./deploy/desinstalar.sh <ip-do-comet>                  # mostra, pergunta e remove
+./deploy/desinstalar.sh --sim <ip-do-comet>            # sem perguntar
+./deploy/desinstalar.sh --remover-chave <ip-do-comet>  # tira também a sua chave SSH
+```
+
+Encerra o servidor e remove `/userdata/rdp`, `/etc/kvmd/user/rdp` (configuração,
+senhas e certificado), o `S99rdp` (e a pasta `scripts`, se ficar vazia), a cadeia
+`RDP_LAN` do `iptables`, os temporários e cópias desses arquivos em
+`/userdata/backup_config`, se houver. No fim confere o que sobrou. Pode ser
+rodado de novo.
+
+A chave SSH só sai com `--remover-chave` (ou `--remover-chave=arquivo.pub`); as
+outras ficam. Depois disso o acesso por essa chave deixa de funcionar. Se ela
+for a única chave em `authorized_keys`, o acesso SSH passa a ser só por senha:
+o script avisa e exige que se digite `REMOVER`, mesmo com `--sim`.
+
+O desinstalador não desfaz o resto. Para voltar, se quiser:
+
+- Ajustes do kvmd feitos a cada conexão (bitrate, `gl_webrtc`, `mouse_output`,
+  `/tmp/need_ustreamer`): reinicie o Comet e escolha o que quiser na interface
+  Web. O bitrate de fábrica é 2000 kbps.
+- Nuvem GL e EDID: na interface Web do Comet.
+- Layout de teclado: no sistema do computador controlado.
+
+## No cliente
+
+- Colar o texto copiado (digitando no alvo): Ctrl+Alt+Insert ou Ctrl+Alt+Shift+V.
+- Ctrl+Alt+End envia Delete (para Ctrl+Alt+Del).
+- Uma sessão por vez. Cinco senhas erradas em 10 min bloqueiam o IP por 10 min.
+- A espera pela autenticação de uma conexão é de 45 s.
+
+## Limitações conhecidas
+
+- No Windows App do Mac, as cores saturadas saem um pouco diferentes: ele
+  interpreta como BT.601 um vídeo que é BT.709. Na interface Web estão certas.
+- Uma conexão ociosa na rede pode ocupar a única vaga por até 45 s.
+- Há um defeito conhecido numa dependência, contido pelo serviço.
+
+## Diagnóstico no Comet
+
+```sh
+/etc/kvmd/user/scripts/S99rdp status|restart|stop
+cat /tmp/rdp.log
+```
+
+O log é acumulado entre reinícios do servidor, com o código de saída de cada
+um. Ao passar de 512 KB, o conteúdo vai para `/tmp/rdp.log.1`. Os dois ficam em
+memória e se perdem quando o Comet é reiniciado.
+
+## Desenvolver no Mac
+
+Requer Rust 1.94 ou mais novo, `python3`, `ffmpeg` com libx264 (o vídeo de teste
+é necessário antes do `cargo test`), `zig` e `cargo-zigbuild` (para compilar para
+o Comet).
+
+```sh
+export PATH="$(brew --prefix rustup)/bin:$PATH"
+./scripts/gerar-video.sh
+cargo test
+RDP_SENHA='escolha' cargo run          # vídeo de teste em 127.0.0.1:3389
+./deploy/compilar.sh                   # binário aarch64 estático (zig)
+```
+
+`cargo run -- --help x` lista as opções. `examples/memsink_falso.rs` e
+`tests/kvmd_falso.py` imitam o vídeo e o kvmd do aparelho.
+
+## Limitações
+
+- O Windows App do Android não é suportado: recusa H.264 e é desconectado.
+- Texto de teclado virtual (modo Unicode do cliente) só sai correto com o
+  computador controlado em ABNT2.
+- O texto colado é limitado a 4096 bytes.

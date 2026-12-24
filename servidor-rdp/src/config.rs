@@ -1,0 +1,205 @@
+//! Opções de linha de comando e arquivo de configuração (`chave = valor`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, bail, ensure};
+
+use crate::kvmd::Teclado;
+use crate::login::Modo;
+
+pub const AJUDA: &str = "uso: servidor-rdp [--config arquivo] [--chave valor]...
+
+chaves (as mesmas no arquivo):
+  escutar       endereço (padrão 127.0.0.1:3389)
+  modo          nla | tls (padrão nla)
+  usuario       usuário do RDP no modo nla (padrão comet)
+  senha-arquivo arquivo com a senha do RDP (ou variável RDP_SENHA)
+  kvmd-socket   socket do kvmd; sem ele, teclado e mouse só vão para o log
+  kvmd-usuario, kvmd-senha-arquivo   credencial do kvmd no modo nla
+  memsink       memória compartilhada de vídeo
+  video         arquivo H.264 de teste (se não houver memsink)
+  fps           quadros por segundo do arquivo (padrão 60)
+  certificado   pasta do certificado TLS
+  audio         comando que escreve PCM s16le 48 kHz estéreo
+  ponteiro      oculto | padrao (padrão oculto)
+  rolagem       unidades por clique da roda (padrão 4)
+  bitrate       kbit/s pedidos ao kvmd (padrão 10000; 0 não altera)
+  teclado       layout do computador controlado: abnt2 (padrão) | us-intl
+  need-ustreamer  arquivo que mantém o streamer ligado (só com memsink)";
+
+#[derive(Debug)]
+pub struct Config {
+    pub escutar: SocketAddr,
+    pub usuario: String,
+    pub senha: Option<String>,
+    pub modo: Modo,
+    pub kvmd_socket: Option<PathBuf>,
+    pub memsink: Option<PathBuf>,
+    pub video: PathBuf,
+    pub fps: u32,
+    pub certificado: PathBuf,
+    pub audio: Vec<String>,
+    pub ocultar_ponteiro: bool,
+    pub rolagem: u8,
+    pub bitrate: u32,
+    pub need_ustreamer: Option<PathBuf>,
+    pub teclado: Teclado,
+}
+
+impl Config {
+    /// `args` sem o nome do programa. A linha de comando vence o arquivo.
+    pub fn ler(args: &[String], senha_ambiente: Option<String>) -> anyhow::Result<Self> {
+        let mut pares = Vec::new();
+        for par in args.chunks(2) {
+            let [nome, valor] = par else { bail!("falta o valor de {}\n{AJUDA}", par[0]) };
+            let chave = nome.strip_prefix("--").with_context(|| format!("opção inválida: {nome}\n{AJUDA}"))?;
+            pares.push((chave.to_owned(), valor.clone()));
+        }
+        if let Some((_, caminho)) = pares.iter().find(|(c, _)| c == "config") {
+            let texto = std::fs::read_to_string(caminho).with_context(|| format!("lendo {caminho}"))?;
+            let mut do_arquivo = interpretar_arquivo(&texto)?;
+            do_arquivo.extend(pares.drain(..).filter(|(c, _)| c != "config"));
+            pares = do_arquivo;
+        }
+
+        let (mut escutar, mut modo, mut usuario) = ("127.0.0.1:3389".to_owned(), "nla".to_owned(), "comet".to_owned());
+        let (mut senha_arquivo, mut kvmd_socket, mut kvmd_usuario, mut kvmd_senha) = (None, None, None, None);
+        let (mut memsink, mut video) = (None, PathBuf::from("amostras/teste.h264"));
+        let (mut fps, mut certificado, mut audio) = (60, PathBuf::from("certificado"), Vec::new());
+        let (mut ocultar_ponteiro, mut rolagem) = (true, 4);
+        let (mut bitrate, mut need_ustreamer) = (10_000, None);
+        let mut teclado = Teclado::default();
+        for (chave, valor) in pares {
+            match chave.as_str() {
+                "escutar" => escutar = valor,
+                "modo" => modo = valor,
+                "usuario" => usuario = valor,
+                "senha-arquivo" => senha_arquivo = Some(valor),
+                "kvmd-socket" => kvmd_socket = Some(valor.into()),
+                "kvmd-usuario" => kvmd_usuario = Some(valor),
+                "kvmd-senha-arquivo" => kvmd_senha = Some(valor),
+                "memsink" => memsink = Some(valor.into()),
+                "video" => video = valor.into(),
+                "fps" => fps = valor.parse().context("fps inválido")?,
+                "certificado" => certificado = valor.into(),
+                "audio" => audio = valor.split_whitespace().map(str::to_owned).collect(),
+                "ponteiro" => {
+                    ocultar_ponteiro = match valor.as_str() {
+                        "oculto" => true,
+                        "padrao" => false,
+                        _ => bail!("ponteiro inválido: {valor}"),
+                    }
+                }
+                "rolagem" => rolagem = valor.parse().context("rolagem inválida")?,
+                "bitrate" => bitrate = valor.parse().context("bitrate inválido")?,
+                "teclado" => {
+                    teclado = match valor.as_str() {
+                        "abnt2" => Teclado::Abnt2,
+                        "us-intl" => Teclado::UsInternacional,
+                        _ => bail!("teclado inválido: {valor}"),
+                    }
+                }
+                "need-ustreamer" => need_ustreamer = Some(valor.into()),
+                _ => bail!("chave desconhecida: {chave}\n{AJUDA}"),
+            }
+        }
+        ensure!(bitrate <= 20_000, "bitrate acima de 20000");
+        ensure!((1..=120).contains(&fps), "fps fora de 1..120");
+
+        let senha = match senha_arquivo {
+            Some(caminho) => Some(ler_segredo(&caminho)?),
+            None => senha_ambiente.filter(|s| !s.is_empty()),
+        };
+        let modo = match modo.as_str() {
+            "nla" => {
+                ensure!(senha.is_some(), "o modo nla exige senha (senha-arquivo ou RDP_SENHA)");
+                let credencial_kvmd = match (kvmd_usuario, kvmd_senha) {
+                    (Some(u), Some(s)) => Some((u, ler_segredo(&s)?)),
+                    (None, None) => None,
+                    _ => bail!("informe kvmd-usuario e kvmd-senha-arquivo juntos"),
+                };
+                ensure!(
+                    kvmd_socket.is_none() || credencial_kvmd.is_some(),
+                    "no modo nla com kvmd-socket, informe a credencial do kvmd"
+                );
+                Modo::Nla { credencial_kvmd }
+            }
+            "tls" => {
+                // Sem kvmd não há quem valide: exige senha própria.
+                let senha_propria = if kvmd_socket.is_none() {
+                    let senha = senha.clone().context("sem kvmd-socket, o modo tls exige senha")?;
+                    Some((usuario.clone(), senha))
+                } else {
+                    None
+                };
+                Modo::Tls { senha_propria }
+            }
+            _ => bail!("modo inválido: {modo}"),
+        };
+
+        Ok(Self {
+            escutar: escutar.parse().context("endereço inválido")?,
+            usuario,
+            senha,
+            modo,
+            kvmd_socket,
+            memsink,
+            video,
+            fps,
+            certificado,
+            audio,
+            ocultar_ponteiro,
+            rolagem,
+            bitrate,
+            need_ustreamer,
+            teclado,
+        })
+    }
+}
+
+fn ler_segredo(caminho: &str) -> anyhow::Result<String> {
+    let texto = std::fs::read_to_string(caminho).with_context(|| format!("lendo {caminho}"))?;
+    let segredo = texto.trim_end_matches(['\n', '\r']).to_owned();
+    ensure!(!segredo.is_empty(), "{caminho} está vazio");
+    Ok(segredo)
+}
+
+fn interpretar_arquivo(texto: &str) -> anyhow::Result<Vec<(String, String)>> {
+    texto
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (c, v) = l.split_once('=').with_context(|| format!("linha inválida: {l}"))?;
+            Ok((c.trim().to_owned(), v.trim().to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn nla_exige_senha() {
+        assert!(Config::ler(&[], None).is_err());
+        assert!(Config::ler(&[], Some("x".into())).is_ok());
+    }
+
+    #[test]
+    fn tls_com_kvmd_nao_guarda_senha() {
+        let c = Config::ler(&args(&["--modo", "tls", "--kvmd-socket", "/s"]), None).unwrap();
+        assert!(matches!(c.modo, Modo::Tls { senha_propria: None }));
+    }
+
+    #[test]
+    fn arquivo_ignora_comentarios() {
+        let p = interpretar_arquivo("# a\n\nmodo = tls\n").unwrap();
+        assert_eq!(p, vec![("modo".to_owned(), "tls".to_owned())]);
+    }
+}

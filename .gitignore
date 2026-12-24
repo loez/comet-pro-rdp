@@ -1,0 +1,17 @@
+# Notas internas de planejamento e pesquisa: não são publicadas.
+/PLANO.md
+/pesquisa/
+
+.DS_Store
+.claude/
+
+# Ficam fora até a dependência afetada ter versão corrigida.
+/servidor-rdp/tests/poc_credssp.py
+/servidor-rdp/tests/regressao.rs
+.env
+
+# Segredos e imagens do aparelho nunca entram no repositório.
+*.pem
+*.img
+*.dmg
+comet-backup/
