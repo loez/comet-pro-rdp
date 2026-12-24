@@ -166,7 +166,9 @@ NLA, reinstale depois de trocá-la.
 | Ctrl+Alt+End | Envia Delete (para fazer Ctrl+Alt+Del) |
 
 A colagem é uma digitação simulada, não uma área de transferência de verdade: só
-texto puro, até 4096 bytes (UTF-8). Texto maior é ignorado por inteiro.
+texto puro, até 4096 bytes (UTF-8). Texto maior é ignorado por inteiro. Roda uma
+colagem por vez: repita o atalho para cancelar. Caracteres que não dá para
+digitar (como `€` ou `°`) ficam de fora, e o log diz quantos.
 
 ### Layout de teclado
 
@@ -176,8 +178,8 @@ controlado** usa. Se não bater, o texto colado sai trocado.
 - `us-intl` (padrão do instalador): "Estados Unidos (Internacional)" do Windows.
 - `abnt2`: ABNT2 brasileiro.
 
-Não há outros layouts para colagem. Texto que o cliente envia como caracteres
-Unicode (como fazem alguns teclados virtuais) é sempre digitado supondo ABNT2.
+Não há outros layouts. A mesma opção vale para o texto que o cliente envia como
+caracteres Unicode (como fazem alguns teclados virtuais).
 
 ### Diagnóstico
 
@@ -306,6 +308,10 @@ computador controlado. Detalhes:
   decodificar como BT.601 um vídeo que é BT.709. Na interface Web estão certas.
 - Uma conexão ociosa pode ocupar a única vaga por até 45 segundos, que também é
   o prazo para se autenticar.
+- Se a rede do cliente cair por mais de uns 20 a 30 segundos, a sessão é
+  encerrada e é preciso reconectar.
+- Numa rede mais lenta que o bitrate do vídeo, a imagem ainda pula; o bitrate
+  não se adapta.
 - Uma dependência (`picky-krb`) vai como cópia corrigida em
   `servidor-rdp/vendor/` até sair uma versão com a correção.
 - Se o `iptables` faltar ou falhar, o serviço sobe mesmo assim, sem o filtro.

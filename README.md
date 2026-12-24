@@ -167,7 +167,9 @@ In NLA mode, reinstall after changing it.
 | Ctrl+Alt+End | Sends Delete (so you can produce Ctrl+Alt+Del) |
 
 Pasting is simulated typing, not a real clipboard: plain text only, up to
-4096 bytes (UTF-8). Longer text is ignored entirely.
+4096 bytes (UTF-8). Longer text is ignored entirely. Only one paste runs at a
+time: press the shortcut again to cancel it. Characters that cannot be typed
+(such as `€` or `°`) are left out, and the log says how many.
 
 ### Keyboard layout
 
@@ -177,8 +179,8 @@ The third argument of the installer tells the server which layout the
 - `us-intl` (installer default): Windows "United States-International".
 - `abnt2`: Brazilian ABNT2.
 
-No other layouts are supported for pasting. Text sent by a client as Unicode
-characters (as some on-screen keyboards do) is always typed assuming ABNT2.
+No other layouts are supported. The same setting applies to text a client sends
+as Unicode characters (as some on-screen keyboards do).
 
 ### Troubleshooting
 
@@ -307,6 +309,10 @@ controlled computer. Details (in Portuguese):
   to decode BT.709 video as BT.601. They are correct in the web interface.
 - An idle connection can hold the only session slot for up to 45 seconds, which
   is also the time limit for authenticating.
+- If the client's network drops for more than about 20 to 30 seconds, the session
+  is closed and the client has to reconnect.
+- On a link slower than the video bitrate, the picture still skips; the bitrate
+  does not adapt.
 - A dependency (`picky-krb`) is shipped as a patched copy in
   `servidor-rdp/vendor/` until a fixed version is released.
 - If `iptables` is missing or fails, the service still starts, without the filter.

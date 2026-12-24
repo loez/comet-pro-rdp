@@ -128,6 +128,5 @@ RDP_SENHA='escolha' cargo run          # vídeo de teste em 127.0.0.1:3389
 ## Limitações
 
 - O Windows App do Android não é suportado: recusa H.264 e é desconectado.
-- Texto de teclado virtual (modo Unicode do cliente) só sai correto com o
-  computador controlado em ABNT2.
-- O texto colado é limitado a 4096 bytes.
+- O texto colado é limitado a 4096 bytes; repetir o atalho cancela a colagem.
+- O bitrate não se adapta à rede.
