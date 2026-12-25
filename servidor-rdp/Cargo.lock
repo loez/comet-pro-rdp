@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "servidor-rdp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2685,6 +2685,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ironrdp-cliprdr",
+ "ironrdp-connector",
  "ironrdp-core",
  "ironrdp-dvc",
  "ironrdp-egfx",
@@ -2692,6 +2693,7 @@ dependencies = [
  "ironrdp-rdpsnd",
  "ironrdp-server",
  "ironrdp-svc",
+ "ironrdp-tokio",
  "libc",
  "rcgen",
  "serde_json",

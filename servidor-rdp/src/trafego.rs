@@ -9,9 +9,13 @@
 //! A contagem é feita na leitura do socket, antes de o servidor ver os dados:
 //! o que ele chegou a processar já está contado. Na dúvida, a falha conta.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 const CHANGE_CIPHER_SPEC: u8 = 20;
 const ALERTA: u8 = 21;
@@ -99,11 +103,78 @@ impl Contagem {
 
 /// O tráfego recebido em uma conexão.
 #[derive(Debug, Default)]
-pub struct Trafego(Mutex<Contagem>);
+pub struct Trafego {
+    contagem: Mutex<Contagem>,
+    /// O socket da conexão, enquanto ela existir.
+    socket: Mutex<Option<RawFd>>,
+    par: Option<SocketAddr>,
+    avaliado: AtomicBool,
+}
+
+thread_local! {
+    /// A última conexão cujo socket foi lido ou escrito nesta thread.
+    static EM_USO: RefCell<Weak<Trafego>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Chamado pelo socket a cada leitura ou escrita.
+///
+/// O IronRDP não diz de qual conexão é o resultado do CredSSP, e há várias
+/// autenticando ao mesmo tempo. Ele avisa logo depois da última leitura ou
+/// escrita daquela conexão, sem devolver o controle ao executor: a conexão em
+/// uso nesta thread é a do aviso.
+pub fn marcar_em_uso(trafego: &Arc<Trafego>) {
+    EM_USO.with_borrow_mut(|atual| {
+        if !std::ptr::eq(atual.as_ptr(), Arc::as_ptr(trafego)) {
+            *atual = Arc::downgrade(trafego);
+        }
+    });
+}
+
+/// A conexão marcada por último nesta thread, se ainda estiver aberta.
+pub fn em_uso() -> Option<Arc<Trafego>> {
+    EM_USO.with_borrow(Weak::upgrade)
+}
 
 impl Trafego {
     fn contagem(&self) -> MutexGuard<'_, Contagem> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.contagem.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn socket(&self) -> MutexGuard<'_, Option<RawFd>> {
+        self.socket.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Passa a medir o enlace deste socket, que deve continuar aberto até
+    /// [`Self::desligar`].
+    pub(crate) fn ligar(&self, socket: RawFd) {
+        *self.socket() = Some(socket);
+    }
+
+    /// Chamado antes de o socket ser fechado.
+    pub(crate) fn desligar(&self) {
+        *self.socket() = None;
+    }
+
+    /// Há quanto tempo o TCP não recebe nem uma confirmação do cliente.
+    /// `None` sem conexão ou fora do Linux.
+    pub fn silencio(&self) -> Option<Duration> {
+        // O cadeado fica preso durante a consulta: o socket não fecha no meio.
+        let socket = self.socket();
+        (*socket).and_then(silencio_tcp)
+    }
+
+    /// Endereço do cliente.
+    pub fn par(&self) -> Option<SocketAddr> {
+        self.par
+    }
+
+    /// A senha desta conexão já foi conferida (certa ou errada).
+    pub fn marcar_avaliado(&self) {
+        self.avaliado.store(true, Ordering::Relaxed);
+    }
+
+    pub fn avaliado(&self) -> bool {
+        self.avaliado.load(Ordering::Relaxed)
     }
 
     /// Bytes lidos do socket, na ordem.
@@ -122,23 +193,53 @@ impl Trafego {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn silencio_tcp(socket: RawFd) -> Option<Duration> {
+    // SAFETY: `tcp_info` só tem inteiros, e zero é um valor válido.
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut tamanho = std::mem::size_of_val(&info) as libc::socklen_t;
+    // SAFETY: `info` é válido para escrita de `tamanho` bytes, e quem chama
+    // mantém o socket aberto.
+    let resultado = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            (&raw mut info).cast(),
+            &mut tamanho,
+        )
+    };
+    (resultado == 0).then(|| Duration::from_millis(info.tcpi_last_ack_recv.into()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn silencio_tcp(_socket: RawFd) -> Option<Duration> {
+    None
+}
+
 /// Liga o socket aceito ao limite de tentativas, pelo endereço do cliente.
 #[derive(Debug, Default, Clone)]
-pub struct Trafegos(Arc<Mutex<HashMap<SocketAddr, Arc<Trafego>>>>);
+pub struct Trafegos(Arc<Mutex<HashMap<SocketAddr, Weak<Trafego>>>>);
 
 impl Trafegos {
-    fn mapa(&self) -> MutexGuard<'_, HashMap<SocketAddr, Arc<Trafego>>> {
+    fn mapa(&self) -> MutexGuard<'_, HashMap<SocketAddr, Weak<Trafego>>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn abrir(&self, par: SocketAddr) -> Arc<Trafego> {
-        let trafego = Arc::<Trafego>::default();
-        self.mapa().insert(par, Arc::clone(&trafego));
+        let trafego = Arc::new(Trafego {
+            par: Some(par),
+            ..Trafego::default()
+        });
+        let mut mapa = self.mapa();
+        // Uma conexão fechada sem chegar ao `on_accept` não fica no mapa.
+        mapa.retain(|_, t| t.strong_count() > 0);
+        mapa.insert(par, Arc::downgrade(&trafego));
         trafego
     }
 
     pub fn tomar(&self, par: SocketAddr) -> Option<Arc<Trafego>> {
-        self.mapa().remove(&par)
+        self.mapa().remove(&par).and_then(|t| t.upgrade())
     }
 }
 

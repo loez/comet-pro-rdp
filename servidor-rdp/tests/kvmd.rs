@@ -322,6 +322,35 @@ async fn nova_sessao_substitui_a_anterior() {
     assert_eq!(quedas.load(Ordering::SeqCst), 0);
 }
 
+/// Quando um cliente assume a sessão: no kvmd, o logout encerra todos os logins
+/// do usuário, então o novo só pode começar depois do logout do antigo.
+#[tokio::test]
+async fn sessao_em_segundo_plano_espera_a_anterior_sair() {
+    let falso = Falso::iniciar().await;
+    falso.controle("/_/logout_lento").await;
+    let kvmd = falso.kvmd();
+    kvmd.entrar_em_segundo_plano("admin".into(), "certa".into(), ip());
+    falso.esperar("ws_aberto", 1).await;
+    tecla(&kvmd, 0x1E, false, true);
+    falso.esperar("bin", 1).await;
+
+    kvmd.encerrar();
+    kvmd.entrar_em_segundo_plano("admin".into(), "certa".into(), ip());
+    tecla(&kvmd, 0x30, false, true);
+    falso.esperar("bin", 3).await;
+
+    // A tecla do antigo é solta antes de chegar a do novo.
+    assert_eq!(falso.binarias(), ["0181001e", "0180001e", "01810030"]);
+    let ordem: Vec<String> = falso
+        .registro()
+        .iter()
+        .filter_map(|v| v["tipo"].as_str().map(str::to_owned))
+        .filter(|t| t == "login" || t == "logout")
+        .collect();
+    assert_eq!(ordem, ["login", "logout", "login"]);
+    kvmd.sair().await;
+}
+
 #[tokio::test]
 async fn queda_do_kvmd_avisa_uma_vez() {
     let falso = Falso::iniciar().await;
@@ -495,4 +524,113 @@ async fn uma_colagem_por_vez_e_o_atalho_de_novo_cancela() {
     falso.esperar("print", 2).await;
     kvmd.sair().await;
     falso.esperar("print_cancelado", 2).await;
+}
+
+#[tokio::test]
+async fn rede_engasgada_solta_teclas_e_botoes_sem_encerrar() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd();
+    let silencio = Arc::new(AtomicU32::new(0));
+    let leitura = Arc::clone(&silencio);
+    kvmd.observar_enlace(Arc::new(move || {
+        Some(Duration::from_millis(
+            leitura.load(Ordering::Relaxed).into(),
+        ))
+    }));
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+
+    tecla(&kvmd, 0x0E, false, true);
+    kvmd.entrada().mouse(MouseEvent::Button {
+        x: 0,
+        y: 0,
+        button: MouseButton::Left,
+        pressed: true,
+    });
+    // Sinal recente: o que está apertado continua apertado.
+    silencio.store(1500, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(falso.binarias(), ["0181000e", "0380008000", "02810110"]);
+
+    silencio.store(2600, Ordering::Relaxed);
+    falso.esperar("bin", 5).await;
+    assert_eq!(falso.binarias()[3..], ["0180000e", "02800110"]);
+
+    // A soltura atrasada da tecla não gera nada, e a sessão continua.
+    silencio.store(0, Ordering::Relaxed);
+    tecla(&kvmd, 0x0E, false, false);
+    tecla(&kvmd, 0x0E, false, true);
+    falso.esperar("bin", 6).await;
+    assert_eq!(falso.binarias()[5..], ["0181000e"]);
+    assert!(falso.de_tipo("logout").is_empty());
+    kvmd.sair().await;
+}
+
+#[tokio::test]
+async fn movimentos_sao_limitados_e_o_ultimo_chega() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    let inicio = Instant::now();
+    for x in 0..100 {
+        kvmd.entrada().mouse(MouseEvent::Move { x, y: 0 });
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    kvmd.entrada().mouse(MouseEvent::Move { x: 1919, y: 0 });
+    let durou = inicio.elapsed();
+    let fim = "037fff8000";
+    while falso.binarias().last().map(String::as_str) != Some(fim) {
+        assert!(
+            inicio.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            falso.binarias()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let maximo = durou.as_millis() as usize / 10 + 3;
+    let enviados = falso.binarias().len();
+    assert!(enviados <= maximo, "{enviados} em {durou:?}");
+    kvmd.sair().await;
+}
+
+/// Uma sessão substituída durante a espera antes de colar não cola na seguinte.
+#[tokio::test]
+async fn sessao_substituida_nao_cola_na_seguinte() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd();
+    let pedidos = Arc::new(AtomicU32::new(0));
+    let contador = Arc::clone(&pedidos);
+    kvmd.ao_pedir_colagem(Arc::new(move || {
+        contador.fetch_add(1, Ordering::SeqCst);
+    }));
+    kvmd.entrar_em_segundo_plano("admin".into(), "certa".into(), ip());
+    falso.esperar("ws_aberto", 1).await;
+    tecla(&kvmd, 0x1D, false, true);
+    tecla(&kvmd, 0x38, false, true);
+    tecla(&kvmd, 0x52, true, true);
+    // Os modificadores soltos no alvo vêm antes do pedido de colagem.
+    falso.esperar("bin", 4).await;
+    kvmd.encerrar();
+    kvmd.entrar_em_segundo_plano("admin".into(), "certa".into(), ip());
+    falso.esperar("ws_aberto", 2).await;
+    assert_eq!(pedidos.load(Ordering::SeqCst), 0);
+    kvmd.sair().await;
+}
+
+#[tokio::test]
+async fn encerrar_cancela_a_colagem_antes_do_logout() {
+    let falso = Falso::iniciar().await;
+    falso.controle("/_/logout_lento").await;
+    let kvmd = falso.kvmd();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    let digitando = tokio::spawn({
+        let kvmd = kvmd.clone();
+        async move { kvmd.digitar("demorado").await }
+    });
+    falso.esperar("print", 1).await;
+    kvmd.encerrar();
+    assert!(digitando.await.unwrap().is_err());
+    // O logout ainda está em curso quando a digitação já foi interrompida.
+    falso.esperar("print_cancelado", 1).await;
+    assert!(falso.de_tipo("logout").is_empty());
+    kvmd.sair().await;
 }

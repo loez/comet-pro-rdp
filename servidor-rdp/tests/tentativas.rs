@@ -276,3 +276,15 @@ async fn senha_errada_conta_mesmo_sem_esperar_a_resposta() {
         assert!(!servidor.aceita().await, "{versao:?}");
     }
 }
+
+/// No NLA os recém-chegados autenticam várias de uma vez: as que ainda não têm
+/// resultado contam, para não passarem juntas do limite.
+#[tokio::test]
+async fn tentativas_ao_mesmo_tempo_nao_passam_do_limite() {
+    let servidor = Servidor::iniciar();
+    let mut abertas = Vec::new();
+    for _ in 0..5 {
+        abertas.push(servidor.conectar(&TLS13).await.expect("recusada cedo"));
+    }
+    assert!(!servidor.aceita().await);
+}

@@ -138,9 +138,11 @@ To get a new version without typing passwords or losing your settings:
 ```
 
 It replaces only the program and the startup script; the configuration and the
-passwords stay as they are. If the new version does not start, the previous one
-is restored. If there is no installation on the device, it says so and changes
-nothing. `--help` lists the options.
+passwords stay as they are. The new files are prepared before the service is
+stopped, so a full disk changes nothing; if the new version does not start, or
+anything fails along the way, the previous one is started again. If there is no
+installation on the device, it says so and changes nothing. `--help` lists the
+options.
 
 To go back to the version that was on the device before the last update:
 
@@ -178,6 +180,23 @@ by hand are lost.
 
 On the tested firmware, the Comet `admin` password is also the `root` password.
 In NLA mode, reinstall after changing it.
+
+### A second client
+
+There is one session at a time.
+
+- In `nla` mode, a second client that logs in **takes over**: the current one is
+  told that another connection replaced it, and keys and mouse buttons it was
+  holding are released. A wrong password or an unfinished connection does not
+  affect the current session.
+- While a session is running, the newcomer has 10 seconds to finish logging in,
+  including the time to type the password: save it in the client.
+- To stop two auto-reconnecting clients from taking the session from each other,
+  the address that just lost it is ignored while it keeps retrying within 5
+  seconds, for at most 30 seconds. This also applies to another client on the
+  same address. Close the old one, wait a few seconds and connect again.
+- In `tls` mode the second client waits until the first one leaves, because the
+  password is only checked after the connection has become the session.
 
 ### Shortcuts
 
@@ -251,6 +270,15 @@ On the Comet:
 cat /tmp/rdp.log
 /userdata/rdp/servidor-rdp --version    # installed version
 ```
+
+`status` shows the server PID, how long it has been up and the last exit code,
+and says when the server is in a crash loop (three runs in a row shorter than a
+minute). It exits with 0 when the server is running, 1 when the service is
+stopped and 3 when the server is down or looping. Its output is in Portuguese.
+
+If the certificate or its key is empty, truncated or does not match, the server
+creates a new pair on startup and keeps the old files as `*.pem.invalido`; the
+client will ask you to trust the new certificate. A valid pair is never replaced.
 
 Log messages are in Portuguese. The log is lost when the Comet reboots.
 
@@ -360,7 +388,8 @@ controlled computer. Details (in Portuguese):
 - Failed logins are rate limited: 5 failures in 10 minutes block an address for
   10 minutes, and 30 in total block everyone. Someone already on your network can
   use this to lock you out for a while. Giving up on a connection before
-  sending the password does not count.
+  sending the password does not count. Connections from an address that are
+  still logging in count towards its 5 until they finish.
 - Pick a password used nowhere else for RDP.
 - Found a vulnerability? Report it privately: see [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md).
 
@@ -368,8 +397,14 @@ controlled computer. Details (in Portuguese):
 
 - In Windows App on macOS, saturated colors look slightly different: it appears
   to decode BT.709 video as BT.601. They are correct in the web interface.
-- An idle connection can hold the only session slot for up to 45 seconds, which
-  is also the time limit for authenticating.
+- The time limit for authenticating is 45 seconds, or 10 while a session is
+  running. In `tls` mode, an idle connection can hold the only session slot for
+  those 45 seconds.
+- If the client stays silent for about 2.5 seconds while a key or mouse button is
+  held (network stall), everything is released on the controlled computer and
+  the session stays open. Keep holding and you have to press again (the client's
+  own key repeat does that for ordinary keys). Through a proxy or VPN that
+  acknowledges TCP on the client's behalf, the stall is not detected.
 - If the client's network drops for more than about 20 to 30 seconds, the session
   is closed and the client has to reconnect.
 - On a link slower than the video bitrate, the picture still skips; the bitrate

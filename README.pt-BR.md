@@ -138,8 +138,10 @@ Para receber uma versão nova sem digitar senhas nem perder os ajustes:
 ```
 
 Troca só o programa e o script de partida; a configuração e as senhas ficam como
-estão. Se a versão nova não subir, a anterior é restaurada. Se não houver
-instalação no aparelho, avisa e não muda nada. `--help` lista as opções.
+estão. Os arquivos novos são preparados antes de o serviço parar, então um disco
+cheio não muda nada; se a versão nova não subir, ou algo falhar no caminho, a
+anterior volta a rodar. Se não houver instalação no aparelho, avisa e não muda
+nada. `--help` lista as opções.
 
 Para voltar à versão que estava no aparelho antes da última atualização:
 
@@ -175,6 +177,23 @@ antes de reverter, apague de `/etc/kvmd/user/rdp/config` as linhas `colar` e
 
 No firmware testado, a senha do `admin` do Comet também é a do `root`. No modo
 NLA, reinstale depois de trocá-la.
+
+### Um segundo cliente
+
+Há uma sessão por vez.
+
+- No modo `nla`, um segundo cliente que fizer login **assume a sessão**: o atual
+  é avisado de que outra conexão o substituiu, e as teclas e os botões do mouse
+  que ele segurava são soltos. Senha errada ou conexão incompleta não afetam a
+  sessão atual.
+- Com uma sessão em andamento, o recém-chegado tem 10 segundos para concluir o
+  login, contando o tempo de digitar a senha: salve-a no cliente.
+- Para dois clientes com reconexão automática não ficarem tomando a sessão um do
+  outro, o endereço que acabou de perdê-la é ignorado enquanto insistir a menos
+  de 5 segundos, por no máximo 30 segundos. Vale também para outro cliente no
+  mesmo endereço. Feche o antigo, espere alguns segundos e conecte de novo.
+- No modo `tls`, o segundo cliente espera o primeiro sair, porque a senha só é
+  conferida depois que a conexão já virou a sessão.
 
 ### Atalhos
 
@@ -247,6 +266,15 @@ No Comet:
 cat /tmp/rdp.log
 /userdata/rdp/servidor-rdp --version    # versão instalada
 ```
+
+O `status` mostra o PID do servidor, há quanto tempo está no ar e o último código
+de saída, e avisa quando o servidor está em loop de queda (três execuções
+seguidas com menos de um minuto). Sai com 0 com o servidor no ar, 1 com o serviço
+parado e 3 com o servidor caído ou em loop.
+
+Se o certificado ou a chave estiverem vazios, cortados ou não formarem um par, o
+servidor cria outro par ao partir e guarda os antigos como `*.pem.invalido`; o
+cliente vai pedir para confiar no certificado novo. Um par válido nunca é trocado.
 
 O log se perde quando o Comet é reiniciado.
 
@@ -356,7 +384,8 @@ computador controlado. Detalhes:
 - Há limite de tentativas: 5 falhas em 10 minutos bloqueiam um endereço por 10
   minutos, e 30 no total bloqueiam todos. Quem já está na sua rede pode usar
   isso para impedir o seu acesso por um tempo. Desistir da conexão antes de
-  enviar a senha não conta.
+  enviar a senha não conta. As conexões de um endereço que ainda estão fazendo
+  login contam nas 5 dele até terminarem.
 - Use no RDP uma senha que não seja usada em nenhum outro lugar.
 - Achou uma falha? Relate em particular: veja [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md#português).
 
@@ -364,8 +393,14 @@ computador controlado. Detalhes:
 
 - No Windows App do Mac, as cores saturadas saem um pouco diferentes: ele parece
   decodificar como BT.601 um vídeo que é BT.709. Na interface Web estão certas.
-- Uma conexão ociosa pode ocupar a única vaga por até 45 segundos, que também é
-  o prazo para se autenticar.
+- O prazo para se autenticar é de 45 segundos, ou 10 com uma sessão em
+  andamento. No modo `tls`, uma conexão ociosa pode ocupar a única vaga por
+  esses 45 segundos.
+- Se o cliente ficar uns 2,5 segundos sem dar sinal com uma tecla ou botão do
+  mouse apertado (rede engasgada), tudo é solto no computador controlado, e a
+  sessão continua. Para seguir segurando é preciso apertar de novo (nas teclas
+  comuns, a repetição do cliente faz isso). Por um proxy ou VPN que confirme o
+  TCP no lugar do cliente, a parada não é percebida.
 - Se a rede do cliente cair por mais de uns 20 a 30 segundos, a sessão é
   encerrada e é preciso reconectar.
 - Numa rede mais lenta que o bitrate do vídeo, a imagem ainda pula; o bitrate

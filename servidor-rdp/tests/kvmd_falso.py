@@ -9,6 +9,7 @@ essas respostas. Cada pedido e cada mensagem binaria vira uma linha JSON.
 Controle (sem autenticacao): POST /_/derrubar fecha os websockets;
 POST /_/leds?caps=1&num=0 envia o estado dos LEDs.
 POST /_/fonte?online=0 envia o estado da fonte de video.
+POST /_/logout_lento faz o logout demorar.
 """
 
 import base64
@@ -27,6 +28,7 @@ trava = threading.Lock()
 tokens = set()
 canais = []
 registro = None
+atraso_do_logout = 0
 leds = {"caps": False, "num": False, "scroll": False}
 
 
@@ -78,6 +80,10 @@ class Atendimento(socketserver.StreamRequestHandler):
         url = urlsplit(alvo)
         consulta = {k: v[0] for k, v in parse_qs(url.query).items()}
 
+        if url.path == "/_/logout_lento":
+            global atraso_do_logout
+            atraso_do_logout = 0.5
+            return self.responder(200, {"ok": True})
         if url.path == "/_/derrubar":
             self.responder(200, {"ok": True})
             with trava:
@@ -121,6 +127,7 @@ class Atendimento(socketserver.StreamRequestHandler):
         if url.path == "/ws":
             return self.websocket(metodo, consulta, cabecalhos)
         if url.path == "/auth/logout":
+            time.sleep(atraso_do_logout)
             with trava:
                 tokens.discard(cabecalhos["token"])
             anotar(tipo="logout")

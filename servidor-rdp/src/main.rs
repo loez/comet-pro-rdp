@@ -5,40 +5,79 @@ use std::time::Duration;
 use anyhow::Context as _;
 use tokio::signal::unix::{SignalKind, signal};
 
-use ironrdp_server::{ConnectionPolicy, Credentials, RdpServer, TlsIdentityCtx};
+use ironrdp_server::{Credentials, RdpServer, TlsIdentityCtx};
 use servidor_rdp::comum::Dimensoes;
 use servidor_rdp::config::Config;
 use servidor_rdp::kvmd::{Kvmd, OpcoesEntrada};
 use servidor_rdp::login::{self, Modo};
 use servidor_rdp::video::{FonteVideo, arquivo::Arquivo, memsink::Memsink};
 use servidor_rdp::{area, audio, rede, sessao};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-/// Certificado autoassinado, criado na primeira execução e reaproveitado.
+/// Certificado autoassinado, criado na primeira execução e reaproveitado. Só é
+/// recriado se faltar um dos arquivos ou se o par não servir para o TLS (vazio,
+/// cortado, ou chave que não é a do certificado).
 fn identidade_tls(pasta: &Path) -> anyhow::Result<TlsIdentityCtx> {
     let certificado = pasta.join("cert.pem");
     let chave = pasta.join("chave.pem");
-    if !certificado.exists() || !chave.exists() {
-        std::fs::create_dir_all(pasta)?;
-        let gerado = rcgen::generate_simple_self_signed(vec!["comet-rdp".to_owned()])?;
-        std::fs::write(&certificado, gerado.cert.pem())?;
-        gravar_privado(&chave, gerado.signing_key.serialize_pem().as_bytes())?;
+    // Um erro de leitura não diz que o conteúdo é ruim: nada é substituído.
+    let existe_certificado = legivel(&certificado)?;
+    let existe_chave = legivel(&chave)?;
+    if existe_certificado && existe_chave {
+        match carregar(&certificado, &chave) {
+            Ok(identidade) => return Ok(identidade),
+            Err(erro) => {
+                warn!(%erro, pasta = %pasta.display(), "certificado inválido; criando outro");
+                // O par recusado fica guardado, para o caso de ter sido posto à mão.
+                for arquivo in [&certificado, &chave] {
+                    std::fs::rename(arquivo, arquivo.with_extension("pem.invalido"))?;
+                }
+            }
+        }
     }
-    Ok(TlsIdentityCtx::init_from_paths(&certificado, &chave)?)
+    std::fs::create_dir_all(pasta)?;
+    let gerado = rcgen::generate_simple_self_signed(vec!["comet-rdp".to_owned()])?;
+    gravar_atomico(&chave, gerado.signing_key.serialize_pem().as_bytes(), 0o600)?;
+    gravar_atomico(&certificado, gerado.cert.pem().as_bytes(), 0o644)?;
+    std::fs::File::open(pasta)?.sync_all()?;
+    carregar(&certificado, &chave)
 }
 
-fn gravar_privado(caminho: &Path, dados: &[u8]) -> std::io::Result<()> {
+fn legivel(caminho: &Path) -> anyhow::Result<bool> {
+    match std::fs::read(caminho) {
+        Ok(_) => Ok(true),
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(erro) => Err(erro).with_context(|| format!("lendo {}", caminho.display())),
+    }
+}
+
+fn carregar(certificado: &Path, chave: &Path) -> anyhow::Result<TlsIdentityCtx> {
+    let identidade = TlsIdentityCtx::init_from_paths(certificado, chave)?;
+    // Confere também se a chave é a do certificado.
+    identidade.make_acceptor()?;
+    Ok(identidade)
+}
+
+/// Grava num temporário e troca o nome: uma queda no meio não deixa arquivo cortado.
+fn gravar_atomico(caminho: &Path, dados: &[u8], modo: u32) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    std::fs::OpenOptions::new()
+    let temporario = caminho.with_extension("pem.novo");
+    // Sobra de uma partida interrompida, que poderia ter outra permissão.
+    match std::fs::remove_file(&temporario) {
+        Err(erro) if erro.kind() != std::io::ErrorKind::NotFound => return Err(erro),
+        _ => {}
+    }
+    let mut arquivo = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(caminho)?
-        .write_all(dados)
+        .create_new(true)
+        .mode(modo)
+        .open(&temporario)?;
+    arquivo.write_all(dados)?;
+    arquivo.sync_all()?;
+    std::fs::rename(&temporario, caminho)
 }
 
 #[tokio::main]
@@ -100,8 +139,9 @@ async fn main() -> anyhow::Result<()> {
         .with_cliprdr_factory(area::fabrica(kvmd.clone()))
         .with_connection_handler(Some(login.conexoes))
         .with_credential_validator(login.validador)
-        // Uma sessão por vez: um desconhecido não derruba quem está conectado.
-        .with_connection_policy(ConnectionPolicy::Queue)
+        // Uma sessão por vez. No NLA, quem autentica assume o lugar de quem
+        // está conectado; um desconhecido não derruba ninguém.
+        .with_connection_policy(login.politica)
         // Inclui o tempo de a pessoa digitar a senha no cliente.
         .with_negotiation_timeout(Duration::from_secs(45))
         .build();
@@ -125,4 +165,83 @@ async fn main() -> anyhow::Result<()> {
     }
     kvmd.sair().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// Pasta temporária dentro de target/, que o `cargo clean` leva embora.
+    fn pasta(nome: &str) -> PathBuf {
+        let unico = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/testes-tls")
+            .join(format!("{nome}-{unico}"))
+    }
+
+    fn par(pasta: &Path) -> (Vec<u8>, Vec<u8>) {
+        let ler = |nome| std::fs::read(pasta.join(nome)).unwrap();
+        (ler("cert.pem"), ler("chave.pem"))
+    }
+
+    #[test]
+    fn certificado_valido_nao_muda() {
+        let pasta = pasta("valido");
+        identidade_tls(&pasta).unwrap();
+        let antes = par(&pasta);
+        identidade_tls(&pasta).unwrap();
+        assert_eq!(par(&pasta), antes);
+        let modo = std::fs::metadata(pasta.join("chave.pem"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(modo & 0o077, 0);
+    }
+
+    #[test]
+    fn par_invalido_ou_incompleto_e_recriado() {
+        let pasta = pasta("invalido");
+        identidade_tls(&pasta).unwrap();
+        for nome in ["cert.pem", "chave.pem"] {
+            for resto in [0, 2] {
+                let inteiro = std::fs::read(pasta.join(nome)).unwrap();
+                let estrago = &inteiro[..inteiro.len() * resto / 4];
+                std::fs::write(pasta.join(nome), estrago).unwrap();
+                identidade_tls(&pasta).unwrap();
+                assert_ne!(std::fs::read(pasta.join(nome)).unwrap(), estrago);
+            }
+            std::fs::rename(pasta.join(nome), pasta.join("fora")).unwrap();
+            // Temporário deixado por uma partida interrompida.
+            std::fs::write(pasta.join(nome).with_extension("pem.novo"), "resto").unwrap();
+            identidade_tls(&pasta).unwrap();
+        }
+    }
+
+    #[test]
+    fn chave_de_outro_certificado_e_recriada() {
+        let (a, b) = (pasta("troca-a"), pasta("troca-b"));
+        identidade_tls(&a).unwrap();
+        identidade_tls(&b).unwrap();
+        std::fs::copy(b.join("chave.pem"), a.join("chave.pem")).unwrap();
+        let antes = par(&a);
+        identidade_tls(&a).unwrap();
+        assert_ne!(par(&a).0, antes.0);
+        assert_eq!(std::fs::read(a.join("cert.pem.invalido")).unwrap(), antes.0);
+    }
+
+    #[test]
+    fn erro_de_leitura_nao_substitui() {
+        let pasta = pasta("leitura");
+        // Uma pasta no lugar do arquivo: a leitura falha sem ser "não existe".
+        std::fs::create_dir_all(pasta.join("cert.pem")).unwrap();
+        assert!(identidade_tls(&pasta).is_err());
+        assert!(pasta.join("cert.pem").is_dir());
+        assert!(!pasta.join("chave.pem").exists());
+    }
 }

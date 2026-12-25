@@ -1,6 +1,6 @@
 [package]
 name = "servidor-rdp"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.94"
 license = "GPL-3.0-or-later"
@@ -32,8 +32,10 @@ tokio-tungstenite = "0.30.0"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
-# Cliente dos testes de ponta a ponta do limite de tentativas.
+# Cliente dos testes de ponta a ponta do limite de tentativas e da troca de cliente.
 [dev-dependencies]
+ironrdp-connector = "0.14"
+ironrdp-tokio = { version = "0.14", features = ["reqwest"] }
 sspi = { version = "0.24", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # Relógio simulado, para medir a resposta à confirmação de quadro.

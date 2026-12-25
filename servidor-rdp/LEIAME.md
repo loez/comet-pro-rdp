@@ -82,9 +82,12 @@ testado com um aparelho real.
 ./deploy/instalar.sh --atualizar <ip-do-comet>
 ```
 
-Troca só o programa e o `S99rdp`; configuração e senhas ficam como estão, e a
-versão anterior volta se a nova não subir. Sem instalação no aparelho, avisa e
-não muda nada.
+Troca só o programa e o `S99rdp`; configuração e senhas ficam como estão. Os
+arquivos novos são preparados (e o espaço conferido) antes de o serviço parar;
+depois disso só há trocas de nome. Se a nova não subir, ou algo falhar no
+caminho, a que estava no ar é religada, com a configuração que tinha, e a cópia
+`.anterior` continua a mesma: ela só é substituída depois de a nova subir. Sem
+instalação no aparelho, avisa e não muda nada.
 
 Para voltar à versão guardada pela última atualização ou reinstalação:
 
@@ -142,14 +145,22 @@ O desinstalador não desfaz o resto. Para voltar, se quiser:
 
 - Colar o texto copiado (digitando no alvo): Ctrl+Alt+Insert ou Ctrl+Alt+Shift+V.
 - Ctrl+Alt+End envia Delete (para Ctrl+Alt+Del).
-- Uma sessão por vez. Cinco senhas erradas em 10 min bloqueiam o IP por 10 min.
-- A espera pela autenticação de uma conexão é de 45 s.
+- Uma sessão por vez. No modo NLA, um segundo cliente que fizer login assume a
+  sessão (o antigo é avisado e as teclas dele são soltas); senha errada não
+  derruba ninguém. No modo TLS, ele espera o primeiro sair.
+- O endereço que acabou de perder a sessão é ignorado enquanto insistir a menos
+  de 5 s, por no máximo 30 s (contra dois clientes se revezando sozinhos).
+- Cinco senhas erradas em 10 min bloqueiam o IP por 10 min.
+- A espera pela autenticação de uma conexão é de 45 s; com uma sessão em
+  andamento, 10 s (salve a senha no cliente).
+- Com tecla ou botão apertado e o cliente 2,5 s sem dar sinal (rede engasgada),
+  tudo é solto no alvo, sem encerrar a sessão.
 
 ## Limitações conhecidas
 
 - No Windows App do Mac, as cores saturadas saem um pouco diferentes: ele
   interpreta como BT.601 um vídeo que é BT.709. Na interface Web estão certas.
-- Uma conexão ociosa na rede pode ocupar a única vaga por até 45 s.
+- No modo TLS, uma conexão ociosa na rede pode ocupar a única vaga por até 45 s.
 - Há um defeito conhecido numa dependência, contido pelo serviço.
 
 ## Diagnóstico no Comet
@@ -159,6 +170,15 @@ O desinstalador não desfaz o resto. Para voltar, se quiser:
 cat /tmp/rdp.log
 /userdata/rdp/servidor-rdp --version    # versão instalada (também na 1ª linha do log)
 ```
+
+O `status` mostra o PID do servidor, há quanto tempo está no ar e o último código
+de saída, e avisa quando o servidor está em loop de queda (três execuções
+seguidas com menos de um minuto). Sai com 0 com o servidor no ar, 1 com o serviço
+parado e 3 com o servidor caído ou em loop.
+
+Se o certificado ou a chave estiverem vazios, cortados ou não formarem um par, o
+servidor cria outro par ao partir e guarda os antigos como `*.pem.invalido`; o
+cliente vai pedir para confiar no certificado novo. Um par válido nunca é trocado.
 
 O log é acumulado entre reinícios do servidor, com o código de saída de cada
 um. Ao passar de 512 KB, o conteúdo vai para `/tmp/rdp.log.1`. Os dois ficam em

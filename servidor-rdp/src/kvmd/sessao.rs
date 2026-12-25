@@ -7,17 +7,24 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use super::Kvmd;
-use super::conversor::{Conversor, Evento, Saida, juntar};
+use super::conversor::{Conversor, Evento, Ritmo, Saida};
 use super::http::{self, Canal};
 
 /// Uma escrita parada por este tempo conta como kvmd caído.
 const PRAZO_ESCRITA: Duration = Duration::from_secs(5);
 /// Dá tempo de o kvmd soltar os modificadores antes de o texto chegar por HTTP.
 const ANTES_DE_COLAR: Duration = Duration::from_millis(100);
+/// Cliente sem dar sinal por este tempo, com algo apertado: a rede engasgou.
+/// Em rede boa o sinal chega a cada 1 s, mais a ida e volta, e a folga tolera
+/// uma sonda perdida.
+const ENGASGO: Duration = Duration::from_millis(2500);
+/// De quanto em quanto tempo conferir o sinal, com algo apertado.
+const CONFERIR_ENLACE: Duration = Duration::from_millis(250);
 /// Lote máximo lido da fila de uma vez.
 const LOTE: usize = 256;
 /// Espera depois de a fonte voltar, para o codificador terminar de reiniciar.
@@ -51,7 +58,7 @@ pub async fn registrar(kvmd: Kvmd, mut pontas: Pontas) {
                 for saida in conversor.converter(evento, kvmd.tela()) {
                     match saida {
                         Saida::Mensagem(bytes) => debug!(?bytes, "entrada (sem kvmd)"),
-                        Saida::Colar => kvmd.colar(),
+                        Saida::Colar => kvmd.colar(pontas.id),
                     }
                 }
             }
@@ -59,7 +66,7 @@ pub async fn registrar(kvmd: Kvmd, mut pontas: Pontas) {
     }
 }
 
-async fn enviar(canal: &mut Canal, kvmd: &Kvmd, saidas: Vec<Saida>) -> anyhow::Result<()> {
+async fn enviar(canal: &mut Canal, kvmd: &Kvmd, id: u64, saidas: Vec<Saida>) -> anyhow::Result<()> {
     for saida in saidas {
         match saida {
             Saida::Mensagem(bytes) => {
@@ -67,7 +74,8 @@ async fn enviar(canal: &mut Canal, kvmd: &Kvmd, saidas: Vec<Saida>) -> anyhow::R
             }
             Saida::Colar => {
                 tokio::time::sleep(ANTES_DE_COLAR).await;
-                kvmd.colar();
+                // A sessão pode ter sido substituída durante a espera.
+                kvmd.colar(id);
             }
         }
     }
@@ -170,11 +178,15 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
         );
     }
     let mut lote = Vec::new();
+    let mut ritmo = Ritmo::default();
+    let mut conferir = tokio::time::interval(CONFERIR_ENLACE);
+    conferir.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // Começa como "sem sinal": o primeiro estado bom também reaplica, porque o
     // pedido inicial é ignorado se o kvmd já guardava o mesmo valor.
     let mut fonte: Option<String> = None;
     let mut reaplicacao: Option<JoinHandle<()>> = None;
     let queda = loop {
+        let prazo = ritmo.prazo();
         let resultado = tokio::select! {
             biased;
             _ = &mut pontas.parar => break None,
@@ -193,7 +205,7 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
                     match ler_leds(&texto) {
                         Some((caps, num)) => {
                             let saidas = conversor.leds(caps, num);
-                            enviar(&mut canal, &kvmd, saidas).await
+                            enviar(&mut canal, &kvmd, pontas.id, saidas).await
                         }
                         None => Ok(()),
                     }
@@ -209,10 +221,31 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
                 }
                 let mut saidas = Vec::new();
                 conversor.usar_layout(kvmd.teclado());
-                for evento in juntar(std::mem::take(&mut lote)) {
+                let agora = Instant::now().into_std();
+                for evento in ritmo.filtrar(std::mem::take(&mut lote), agora) {
                     saidas.extend(conversor.converter(evento, kvmd.tela()));
                 }
-                enviar(&mut canal, &kvmd, saidas).await
+                enviar(&mut canal, &kvmd, pontas.id, saidas).await
+            }
+            // O `unwrap_or` só preenche o braço desligado.
+            () = sleep_until(prazo.map_or_else(Instant::now, Instant::from_std)), if prazo.is_some() => {
+                let saidas = match ritmo.soltar_pendente(Instant::now().into_std()) {
+                    Some(evento) => conversor.converter(evento, kvmd.tela()),
+                    None => Vec::new(),
+                };
+                enviar(&mut canal, &kvmd, pontas.id, saidas).await
+            }
+            // Solta o que ficaria repetindo ou arrastando, sem encerrar a
+            // sessão. A soltura que o cliente mandar depois não gera nada.
+            _ = conferir.tick(), if conversor.apertado() => {
+                match kvmd.silencio().filter(|s| *s >= ENGASGO) {
+                    Some(silencio) => {
+                        warn!(ms = silencio.as_millis(), "rede engasgada: soltando teclas e botões");
+                        let saidas = conversor.soltar_tudo();
+                        enviar(&mut canal, &kvmd, pontas.id, saidas).await
+                    }
+                    None => Ok(()),
+                }
             }
         };
         if let Err(erro) = resultado {
@@ -220,13 +253,19 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
         }
     };
 
+    // Cancela já uma colagem em curso: soltar as teclas e o logout demoram.
+    drop(pontas.token);
     ajustes.abort();
     if let Some(reaplicacao) = reaplicacao {
         reaplicacao.abort();
     }
     if queda.is_none() {
-        let saidas = conversor.soltar_tudo();
-        if let Err(erro) = enviar(&mut canal, &kvmd, saidas).await {
+        let mut saidas = match ritmo.soltar_pendente(Instant::now().into_std()) {
+            Some(evento) => conversor.converter(evento, kvmd.tela()),
+            None => Vec::new(),
+        };
+        saidas.extend(conversor.soltar_tudo());
+        if let Err(erro) = enviar(&mut canal, &kvmd, pontas.id, saidas).await {
             debug!(%erro, "não foi possível soltar as teclas");
         }
         let _ = tokio::time::timeout(PRAZO_ESCRITA, canal.close(None)).await;

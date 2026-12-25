@@ -125,7 +125,8 @@ regras() { tem_iptables && iptables -S INPUT 2>/dev/null | grep -- '-j RDP_LAN$'
 cadeia() { tem_iptables && iptables -S RDP_LAN >/dev/null 2>&1; }
 
 caminhos() {
-    for c in "$AUTO" "$BASE" "$CONF" /tmp/rdp.log /tmp/rdp.log.1 /var/run/rdp.pid /tmp/rdp-pacote \
+    for c in "$AUTO" "$BASE" "$CONF" /tmp/rdp.log /tmp/rdp.log.1 /var/run/rdp.pid /var/run/rdp.pid.estado /tmp/rdp-pacote \
+        /etc/kvmd/user/rdp-S99.novo /etc/kvmd/user/rdp-S99.guarda \
         "$COPIA/user/rdp" "$COPIA/user/scripts/S99rdp"; do
         existe "$c" && echo "$c"
     done

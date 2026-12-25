@@ -50,6 +50,8 @@ pub enum ResultadoLogin {
 }
 
 type Acao = Arc<dyn Fn() + Send + Sync>;
+/// Há quanto tempo o cliente RDP não dá sinal; `None` se não se sabe.
+type Sinal = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
 
 /// Sem socket, apenas registra os eventos (modo de teste sem kvmd).
 #[derive(Clone)]
@@ -68,9 +70,12 @@ struct Interno {
     /// Há uma colagem pedida ou sendo digitada.
     colando: Arc<AtomicBool>,
     atual: Mutex<Option<Ativa>>,
+    /// Tarefa mandada encerrar que talvez ainda esteja soltando as teclas.
+    saindo: Mutex<Option<JoinHandle<()>>>,
     proxima: AtomicU64,
     colar: Mutex<Option<Acao>>,
     quedas: Mutex<Vec<Acao>>,
+    sinal: Mutex<Option<Sinal>>,
 }
 
 struct Ativa {
@@ -118,9 +123,11 @@ impl Kvmd {
             tela,
             opcoes,
             atual: Mutex::default(),
+            saindo: Mutex::default(),
             proxima: AtomicU64::new(1),
             colar: Mutex::default(),
             quedas: Mutex::default(),
+            sinal: Mutex::default(),
         };
         Self {
             interno: Arc::new(interno),
@@ -199,8 +206,14 @@ impl Kvmd {
             kvmd: self.clone(),
             id,
         };
+        let anterior = travar(&self.interno.saindo).take();
         let tarefa = tokio::spawn(async move {
             let _vigia = vigia;
+            // A sessão anterior solta as teclas e faz o logout antes: o logout
+            // no kvmd encerra todos os logins do usuário, até um mais novo.
+            if let Some(anterior) = anterior {
+                esperar(anterior).await;
+            }
             tarefa.await;
         });
         *atual = Some(Ativa {
@@ -212,22 +225,22 @@ impl Kvmd {
         });
     }
 
-    /// Manda a sessão atual encerrar sem esperar por ela.
+    /// Manda a sessão atual encerrar sem esperar por ela. A próxima só começa
+    /// depois que esta terminar.
     pub fn encerrar(&self) {
-        travar(&self.interno.atual).take();
+        let ativa = travar(&self.interno.atual).take();
+        if let Some(Ativa { parar, tarefa, .. }) = ativa {
+            drop(parar);
+            *travar(&self.interno.saindo) = Some(tarefa);
+        }
     }
 
     /// Solta teclas e botões, fecha o websocket e encerra o login.
     pub async fn sair(&self) {
-        let ativa = travar(&self.interno.atual).take();
-        if let Some(Ativa { parar, tarefa, .. }) = ativa {
-            drop(parar);
-            if tokio::time::timeout(Duration::from_secs(12), tarefa)
-                .await
-                .is_err()
-            {
-                warn!("a sessão no kvmd demorou a encerrar");
-            }
+        self.encerrar();
+        let saindo = travar(&self.interno.saindo).take();
+        if let Some(tarefa) = saindo {
+            esperar(tarefa).await;
         }
     }
 
@@ -271,6 +284,17 @@ impl Kvmd {
         travar(&self.interno.quedas).push(acao);
     }
 
+    /// Define como medir o enlace com o cliente da conexão atual. Com algo
+    /// apertado e o cliente sem dar sinal, teclas e botões são soltos.
+    pub fn observar_enlace(&self, sinal: Arc<dyn Fn() -> Option<Duration> + Send + Sync>) {
+        *travar(&self.interno.sinal) = Some(sinal);
+    }
+
+    pub(crate) fn silencio(&self) -> Option<Duration> {
+        let sinal = travar(&self.interno.sinal).clone();
+        sinal.and_then(|sinal| sinal())
+    }
+
     fn avisar_queda(&self, id: u64) {
         {
             let mut atual = travar(&self.interno.atual);
@@ -286,7 +310,14 @@ impl Kvmd {
         }
     }
 
-    fn colar(&self) {
+    /// Só a sessão atual cola: uma substituída não pode digitar na seguinte.
+    fn colar(&self, id: u64) {
+        if travar(&self.interno.atual)
+            .as_ref()
+            .is_none_or(|a| a.id != id)
+        {
+            return;
+        }
         let acao = travar(&self.interno.colar).clone();
         if let Some(acao) = acao {
             acao();
@@ -340,6 +371,15 @@ impl Kvmd {
 
     fn opcoes(&self) -> &OpcoesEntrada {
         &self.interno.opcoes
+    }
+}
+
+async fn esperar(tarefa: JoinHandle<()>) {
+    if tokio::time::timeout(Duration::from_secs(12), tarefa)
+        .await
+        .is_err()
+    {
+        warn!("a sessão no kvmd demorou a encerrar");
     }
 }
 

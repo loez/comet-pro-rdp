@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
 use tracing::debug;
@@ -23,21 +24,52 @@ pub enum Saida {
     Colar,
 }
 
-/// Junta movimentos consecutivos: só o último de cada sequência importa.
-pub fn juntar(eventos: Vec<Evento>) -> Vec<Evento> {
-    let mut juntos: Vec<Evento> = Vec::with_capacity(eventos.len());
-    for evento in eventos {
-        let movimento = matches!(evento, Evento::Rato(MouseEvent::Move { .. }));
-        match juntos.last_mut() {
-            Some(ultimo)
-                if movimento && matches!(ultimo, Evento::Rato(MouseEvent::Move { .. })) =>
-            {
-                *ultimo = evento
+/// Intervalo mínimo entre dois movimentos enviados ao kvmd (100 Hz).
+pub const ENTRE_MOVIMENTOS: Duration = Duration::from_millis(10);
+
+/// Limita os movimentos do ponteiro, guardando só a posição mais nova.
+///
+/// O movimento relativo não passa por aqui: é repassado como está (e o
+/// [`Conversor`], em modo absoluto, o ignora).
+#[derive(Default)]
+pub struct Ritmo {
+    pendente: Option<Evento>,
+    /// Antes disto, nenhum outro movimento sai.
+    livre_em: Option<Instant>,
+}
+
+impl Ritmo {
+    /// Devolve o que deve seguir agora, na ordem. O primeiro movimento depois
+    /// de uma pausa sai na hora, e o pendente sai antes de botão, roda ou tecla.
+    pub fn filtrar(&mut self, eventos: Vec<Evento>, agora: Instant) -> Vec<Evento> {
+        let mut saida = Vec::with_capacity(eventos.len() + 1);
+        for evento in eventos {
+            match evento {
+                Evento::Rato(MouseEvent::Move { .. }) => self.pendente = Some(evento),
+                Evento::Rato(MouseEvent::RelMove { .. }) => saida.push(evento),
+                _ => {
+                    saida.extend(self.soltar_pendente(agora));
+                    saida.push(evento);
+                }
             }
-            _ => juntos.push(evento),
         }
+        if self.livre_em.is_none_or(|livre| agora >= livre) {
+            saida.extend(self.soltar_pendente(agora));
+        }
+        saida
     }
-    juntos
+
+    /// Quando enviar o pendente, se houver um.
+    pub fn prazo(&self) -> Option<Instant> {
+        self.pendente.as_ref().and(self.livre_em)
+    }
+
+    /// Entrega o pendente sem esperar o prazo.
+    pub fn soltar_pendente(&mut self, agora: Instant) -> Option<Evento> {
+        let evento = self.pendente.take()?;
+        self.livre_em = Some(agora + ENTRE_MOVIMENTOS);
+        Some(evento)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -127,6 +159,11 @@ impl Conversor {
             self.sincronizar(desejado);
         }
         std::mem::take(&mut self.saida)
+    }
+
+    /// Há tecla ou botão apertado no computador controlado?
+    pub fn apertado(&self) -> bool {
+        !self.teclas.is_empty() || !self.botoes.is_empty()
     }
 
     /// Solta tudo o que estiver apertado.
@@ -739,20 +776,78 @@ mod testes {
         );
     }
 
+    fn mover(x: u16) -> Evento {
+        Evento::Rato(MouseEvent::Move { x, y: 0 })
+    }
+
+    /// `x` de cada movimento; -1 para o resto.
+    fn resumo(eventos: &[Evento]) -> Vec<i32> {
+        eventos
+            .iter()
+            .map(|e| match e {
+                Evento::Rato(MouseEvent::Move { x, .. }) => i32::from(*x),
+                _ => -1,
+            })
+            .collect()
+    }
+
     #[test]
-    fn movimentos_consecutivos_sao_juntados() {
-        let mover = |x| Evento::Rato(MouseEvent::Move { x, y: 0 });
-        let tecla = Evento::Teclado(KeyboardEvent::UnicodeReleased(0));
-        let juntos = juntar(vec![mover(1), mover(2), tecla, mover(3), mover(4)]);
-        assert_eq!(juntos.len(), 3);
-        assert!(matches!(
-            juntos[0],
-            Evento::Rato(MouseEvent::Move { x: 2, .. })
-        ));
-        assert!(matches!(
-            juntos[2],
-            Evento::Rato(MouseEvent::Move { x: 4, .. })
-        ));
+    fn primeiro_movimento_sai_na_hora_e_o_ultimo_no_prazo() {
+        let (mut r, t) = (Ritmo::default(), Instant::now());
+        let ms = Duration::from_millis;
+        assert_eq!(resumo(&r.filtrar(vec![mover(1)], t)), [1]);
+        assert_eq!(r.prazo(), None);
+        assert!(r.filtrar(vec![mover(2)], t + ms(1)).is_empty());
+        assert!(r.filtrar(vec![mover(3)], t + ms(2)).is_empty());
+        assert_eq!(r.prazo(), Some(t + ms(10)));
+        let pendente = r.soltar_pendente(t + ms(10)).unwrap();
+        assert_eq!(resumo(&[pendente]), [3]);
+        assert_eq!(r.prazo(), None);
+        // Depois de ocioso, volta a sair na hora.
+        assert_eq!(resumo(&r.filtrar(vec![mover(4)], t + ms(50))), [4]);
+    }
+
+    #[test]
+    fn a_taxa_fica_em_cem_por_segundo() {
+        let (mut r, t) = (Ritmo::default(), Instant::now());
+        let mut enviados = Vec::new();
+        // Um segundo de um mouse a 1000 Hz, com o relógio da sessão.
+        for i in 0..1000_u16 {
+            let agora = t + Duration::from_millis(u64::from(i));
+            if r.prazo().is_some_and(|p| agora >= p) {
+                enviados.extend(r.soltar_pendente(agora));
+            }
+            enviados.extend(r.filtrar(vec![mover(i)], agora));
+        }
+        enviados.extend(r.soltar_pendente(t + Duration::from_secs(1)));
+        assert!((99..=102).contains(&enviados.len()), "{}", enviados.len());
+        assert_eq!(resumo(&enviados).last(), Some(&999));
+    }
+
+    #[test]
+    fn o_pendente_sai_antes_de_botao_roda_e_tecla() {
+        let (mut r, t) = (Ritmo::default(), Instant::now());
+        r.filtrar(vec![mover(1)], t);
+        let outros = [
+            Evento::Teclado(KeyboardEvent::UnicodeReleased(0)),
+            Evento::Rato(MouseEvent::VerticalScroll { value: 1 }),
+            Evento::Rato(MouseEvent::ButtonRel {
+                x: 0,
+                y: 0,
+                button: MouseButton::Left,
+                pressed: true,
+            }),
+        ];
+        for (x, outro) in (2..).zip(outros) {
+            let saida = r.filtrar(vec![mover(x), outro], t);
+            assert_eq!(resumo(&saida), [i32::from(x), -1]);
+            assert_eq!(r.prazo(), None);
+        }
+        // O movimento relativo passa inteiro, sem mexer no pendente.
+        let relativo = || Evento::Rato(MouseEvent::RelMove { x: 3, y: 4 });
+        let saida = r.filtrar(vec![mover(9), relativo(), relativo()], t);
+        assert_eq!(saida.len(), 2);
+        assert!(r.prazo().is_some());
     }
 
     #[test]
