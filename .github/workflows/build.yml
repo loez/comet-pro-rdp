@@ -30,16 +30,15 @@ jobs:
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
             servidor-rdp/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('servidor-rdp/Cargo.lock', '.github/workflows/build.yml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('servidor-rdp/Cargo.lock', 'servidor-rdp/rust-toolchain.toml', '.github/workflows/build.yml') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Ferramentas
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
-          rustup target add aarch64-unknown-linux-musl
+          # A versão, o alvo e os componentes vêm do rust-toolchain.toml.
+          (cd servidor-rdp && rustup toolchain install)
           pip install --break-system-packages ziglang==0.16.0
           cargo install --locked cargo-zigbuild@0.25.1
 
@@ -60,6 +59,10 @@ jobs:
                /^$/ { dentro = 0 }
                END { exit !(n == 1 && !registro) }' servidor-rdp/Cargo.lock ||
             { echo "::error::Cargo.lock não usa vendor/picky-krb"; exit 1; }
+
+      - name: Formatação
+        working-directory: servidor-rdp
+        run: cargo fmt --check
 
       - name: Testes
         working-directory: servidor-rdp
@@ -115,13 +118,40 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # Para o atestado de procedência do pacote.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pacote
+      - name: Atestar a procedência do pacote
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "*.tar.gz"
+
       - name: Publicar a Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          pacote="comet-pro-rdp-$GITHUB_REF_NAME"
+          cat >"$RUNNER_TEMP/notas.md" <<FIM
+          ## Instalar / Install
+
+          \`\`\`sh
+          shasum -a 256 -c $pacote.tar.gz.sha256   # Linux: sha256sum -c
+          tar -xzf $pacote.tar.gz && cd $pacote
+          ./deploy/instalar.sh <comet-ip>              # instalação nova / new install
+          ./deploy/instalar.sh --atualizar <comet-ip>  # atualizar / update
+          \`\`\`
+
+          \`--atualizar\` mantém a configuração e as senhas. / keeps your settings and passwords.
+
+          Para conferir a origem do pacote / to verify where the package was built:
+          \`gh attestation verify $pacote.tar.gz --repo $GITHUB_REPOSITORY\`
+
+          Instruções / instructions: [README](https://github.com/$GITHUB_REPOSITORY#readme) · [pt-BR](https://github.com/$GITHUB_REPOSITORY/blob/main/README.pt-BR.md)
+          FIM
           gh release create "$GITHUB_REF_NAME" ./*.tar.gz ./*.sha256 \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notas.md" --generate-notes

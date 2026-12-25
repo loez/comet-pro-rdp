@@ -1,0 +1,7 @@
+# Versão fixa, para o CI e as Releases não mudarem sozinhos. O Dependabot
+# propõe as atualizações.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["aarch64-unknown-linux-musl"]
