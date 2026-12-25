@@ -8,6 +8,7 @@ essas respostas. Cada pedido e cada mensagem binaria vira uma linha JSON.
 
 Controle (sem autenticacao): POST /_/derrubar fecha os websockets;
 POST /_/leds?caps=1&num=0 envia o estado dos LEDs.
+POST /_/fonte?online=0 envia o estado da fonte de video.
 """
 
 import base64
@@ -88,6 +89,14 @@ class Atendimento(socketserver.StreamRequestHandler):
             with trava:
                 for c in canais:
                     c.sendall(estado_hid())
+            return self.responder(200, {"ok": True})
+
+        if url.path == "/_/fonte":
+            fonte = {"online": consulta["online"] == "1", "resolution": {"width": 1920, "height": 1080}}
+            evento = {"event_type": "streamer", "event": {"streamer": {"source": fonte}}}
+            with trava:
+                for c in canais:
+                    c.sendall(quadro(1, json.dumps(evento).encode()))
             return self.responder(200, {"ok": True})
 
         if url.path == "/auth/login":

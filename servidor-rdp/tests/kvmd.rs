@@ -59,12 +59,16 @@ impl Falso {
     }
 
     fn kvmd(&self) -> Kvmd {
+        self.kvmd_com_taxa(0)
+    }
+
+    fn kvmd_com_taxa(&self, bitrate: u32) -> Kvmd {
         Kvmd::novo(
             Some(self.socket()),
             Dimensoes::nova(1920, 1080),
             OpcoesEntrada {
                 rolagem: 4,
-                bitrate: 0,
+                bitrate,
                 teclado: Default::default(),
                 teclado_auto: false,
                 colar_ctrl_v: false,
@@ -240,6 +244,33 @@ async fn entrada_ponta_a_ponta_e_saida_solta_tudo() {
     falso.esperar("logout", 1).await;
     falso.esperar("ws_fechado", 1).await;
     assert_eq!(falso.binarias()[4..], ["0180001e", "02800110"]);
+}
+
+#[tokio::test]
+async fn taxa_e_reaplicada_quando_a_fonte_volta() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd_com_taxa(20_000);
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    falso.esperar("ws_aberto", 1).await;
+    let taxas = || -> Vec<String> {
+        falso
+            .de_tipo("set_params")
+            .iter()
+            .filter_map(|v| v["consulta"]["h264_bitrate"].as_str().map(str::to_owned))
+            .collect()
+    };
+    // Pedido inicial, mais "gl_webrtc" e "mouse_output".
+    falso.esperar("set_params", 3).await;
+    assert_eq!(taxas(), ["20000"]);
+
+    falso.controle("/_/fonte?online=0").await;
+    falso.controle("/_/fonte?online=1").await;
+    // Estado repetido não reagenda nem repete os pedidos.
+    falso.controle("/_/fonte?online=1").await;
+    falso.esperar("set_params", 5).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(taxas(), ["20000", "19999", "20000"]);
+    kvmd.sair().await;
 }
 
 #[tokio::test]
