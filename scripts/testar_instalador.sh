@@ -53,14 +53,28 @@ falhou() {
 # A ajuda e os erros de uso não podem chegar ao aparelho.
 for ajuda in -h --help; do
     "$T/pkg/deploy/instalar.sh" "$ajuda" </dev/null | grep -q -- --atualizar || falhou "$ajuda sem ajuda"
+    "$T/pkg/deploy/instalar.sh" "$ajuda" </dev/null | grep -q -- --reverter || falhou "$ajuda sem --reverter"
 done
 if "$T/pkg/deploy/instalar.sh" --atualiza aparelho </dev/null 2>/dev/null; then falhou "opção desconhecida aceita"; fi
 if "$T/pkg/deploy/instalar.sh" --atualizar aparelho tls </dev/null 2>/dev/null; then falhou "--atualizar aceitou um modo"; fi
+if "$T/pkg/deploy/instalar.sh" --reverter aparelho tls </dev/null 2>/dev/null; then falhou "--reverter aceitou um modo"; fi
+if "$T/pkg/deploy/instalar.sh" --reverter --atualizar aparelho </dev/null 2>/dev/null; then falhou "--reverter aceitou --atualizar"; fi
 [ ! -e "$T/remoto" ] || falhou "algo foi copiado para o aparelho"
 
 atualizar() {
     "$T/pkg/deploy/instalar.sh" --atualizar aparelho </dev/null
 }
+
+reverter() {
+    "$T/pkg/deploy/instalar.sh" --reverter aparelho </dev/null
+}
+sem_anterior() {
+    if reverter 2>"$T/erro"; then falhou "reverteu sem haver versão anterior"; fi
+    grep -q "não há versão anterior" "$T/erro" || falhou "sem aviso de que não há versão anterior"
+}
+
+sem_anterior
+[ ! -e "$RDP_BASE" ] && [ ! -e "$RDP_CONF" ] && [ ! -e "$RDP_SCRIPTS" ] || falhou "criou arquivos ao reverter sem instalação"
 
 bom 0
 if atualizar 2>"$T/erro"; then falhou "atualizou sem haver instalação"; fi
@@ -71,6 +85,12 @@ for modo in nla tls; do
     bom "1-$modo"
     instalar "$modo" || falhou "instalação no modo $modo"
     grep -q "versao 1-$modo" "$RDP_BASE/servidor-rdp" || falhou "binário não instalado"
+    # Depois da primeira instalação ainda não há o que reverter.
+    if [ "$modo" = nla ]; then
+        sem_anterior
+        grep -q "versao 1-$modo" "$RDP_BASE/servidor-rdp" || falhou "reverter sem anterior mexeu no binário"
+        "$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "reverter sem anterior parou o serviço"
+    fi
 done
 
 bom 2
@@ -103,4 +123,34 @@ grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "a versão anterior não v
 grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "o S99rdp anterior não voltou"
 "$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado após a atualização"
 diff -r "$T/conf.antes" "$RDP_CONF" || falhou "a volta mexeu na configuração ou nas senhas"
+# Reverter troca as duas versões de lugar, sem tocar na configuração.
+# O servidor falso recusa --version, como uma versão antiga que não o conhece.
+cp "$origem/deploy/pacote/S99rdp" "$T/pkg/deploy/pacote/S99rdp"
+echo "# partida quatro" >>"$T/pkg/deploy/pacote/S99rdp"
+empacotar '[ "$1" != --version ] || exit 2
+# versao 4
+echo aguardando clientes
+trap "exit 0" TERM
+while :; do sleep 1 & wait $!; done'
+atualizar || falhou "atualização antes de reverter"
+grep -q "versao 4" "$RDP_BASE/servidor-rdp" || falhou "a atualização não trocou o binário"
+reverter || falhou "reverter"
+grep -q "versao 3" "$RDP_BASE/servidor-rdp" || falhou "o binário anterior não voltou ao reverter"
+grep -q "versao 4" "$RDP_BASE/servidor-rdp.anterior" || falhou "a versão que estava no ar não ficou guardada"
+grep -q "partida nova" "$RDP_SCRIPTS/S99rdp" || falhou "o S99rdp anterior não voltou ao reverter"
+grep -q "partida quatro" "$RDP_BASE/S99rdp.anterior" || falhou "o S99rdp que estava no ar não ficou guardado"
+"$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado após reverter"
+[ ! -e "$T/remoto" ] || falhou "reverter deixou arquivos temporários no aparelho"
+diff -r "$T/conf.antes" "$RDP_CONF" || falhou "reverter mexeu na configuração ou nas senhas"
+reverter || falhou "reverter de volta"
+grep -q "versao 4" "$RDP_BASE/servidor-rdp" || falhou "reverter duas vezes não voltou à versão nova"
+grep -q "partida quatro" "$RDP_SCRIPTS/S99rdp" || falhou "o S99rdp da versão 4 não voltou"
+
+# Uma anterior que não sobe: a atual volta e as duas continuam guardadas.
+printf '#!/bin/sh\n# versao quebrada\nexit 1\n' >"$RDP_BASE/servidor-rdp.anterior"
+if reverter; then falhou "uma versão anterior que não sobe foi aceita"; fi
+grep -q "versao 4" "$RDP_BASE/servidor-rdp" || falhou "a atual não voltou depois de reverter sem sucesso"
+grep -q "versao quebrada" "$RDP_BASE/servidor-rdp.anterior" || falhou "a anterior se perdeu"
+"$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado após reverter sem sucesso"
+diff -r "$T/conf.antes" "$RDP_CONF" || falhou "reverter sem sucesso mexeu na configuração ou nas senhas"
 echo "instalador: ok"

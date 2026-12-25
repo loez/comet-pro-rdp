@@ -140,6 +140,18 @@ Troca só o programa e o script de partida; a configuração e as senhas ficam c
 estão. Se a versão nova não subir, a anterior é restaurada. Se não houver
 instalação no aparelho, avisa e não muda nada. `--help` lista as opções.
 
+Para voltar à versão que estava no aparelho antes da última atualização:
+
+```sh
+./deploy/instalar.sh --reverter <ip-do-comet>               # no pacote da Release
+./servidor-rdp/deploy/instalar.sh --reverter <ip-do-comet>  # a partir do código
+```
+
+Restaura o programa e o script de partida guardados pela última atualização ou
+reinstalação; a configuração e as senhas ficam como estão. A versão que estava no
+ar passa a ser a guardada (rodar de novo desfaz a volta) e é restaurada sozinha se
+a antiga não subir. Se nenhuma versão anterior foi guardada, avisa e não muda nada.
+
 > [!IMPORTANT]
 > **Uma atualização de firmware do Comet pode apagar a instalação** (e a sua chave
 > SSH). Depois de atualizar o firmware, confira o serviço (veja

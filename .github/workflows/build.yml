@@ -102,7 +102,7 @@ jobs:
           tar -czf "$nome.tar.gz" "$nome"
           sha256sum "$nome.tar.gz" > "$nome.tar.gz.sha256"
 
-      - name: Testar o instalador do pacote (instalação e --atualizar)
+      - name: Testar o instalador do pacote (instalação, --atualizar e --reverter)
         run: sh scripts/testar_instalador.sh dist/comet-pro-rdp-*/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -143,9 +143,11 @@ jobs:
           tar -xzf $pacote.tar.gz && cd $pacote
           ./deploy/instalar.sh <comet-ip>              # instalação nova / new install
           ./deploy/instalar.sh --atualizar <comet-ip>  # atualizar / update
+          ./deploy/instalar.sh --reverter <comet-ip>   # voltar à anterior / roll back
           \`\`\`
 
           \`--atualizar\` mantém a configuração e as senhas. / keeps your settings and passwords.
+          \`--reverter\` volta à versão guardada pela última atualização. / goes back to the version kept by the last update.
 
           Para conferir a origem do pacote / to verify where the package was built:
           \`gh attestation verify $pacote.tar.gz --repo $GITHUB_REPOSITORY\`

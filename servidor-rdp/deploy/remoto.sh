@@ -2,6 +2,7 @@
 # Roda NO COMET: instala os arquivos já copiados para a pasta deste script.
 # Uso: remoto.sh nla|tls [usuario-rdp] [us-intl|abnt2]   (senhas vêm pela entrada padrão)
 #      remoto.sh atualizar   (troca o programa e o S99rdp; não toca na configuração)
+#      remoto.sh reverter    (troca a versão no ar pela guardada; só usa este arquivo)
 set -eu
 ORIGEM="$(cd "$(dirname "$0")" && pwd)"
 BASE="${RDP_BASE:-/userdata/rdp}"
@@ -11,6 +12,75 @@ LOG="${RDP_LOG:-/tmp/rdp.log}"
 modo="$1"
 usuario="${2:-comet}"
 teclado="${3:-us-intl}"
+
+parar() {
+    [ -x "$SCRIPTS/S99rdp" ] && "$SCRIPTS/S99rdp" stop || true
+    # Instalações antigas não esperavam o servidor sair no stop.
+    espera=0
+    while command -v pidof >/dev/null 2>&1 && pidof servidor-rdp >/dev/null && [ "$espera" -lt 20 ]; do
+        sleep 1
+        espera=$((espera + 1))
+    done
+}
+
+novas() { cat "$LOG" 2>/dev/null; }
+
+# Inicia o serviço e diz se ele ficou no ar.
+partir() {
+    # Log novo, para só olhar as linhas desta partida (o serviço está parado).
+    [ ! -f "$LOG" ] || mv "$LOG" "$LOG.1"
+    # Uma falha aqui não pode impedir a volta da outra versão.
+    "$SCRIPTS/S99rdp" start || true
+    espera=0
+    while ! novas | grep -q "aguardando clientes" && [ "$espera" -lt 15 ]; do
+        sleep 1
+        espera=$((espera + 1))
+    done
+    # Uma falha ao abrir a porta aparece logo depois dessa linha.
+    sleep 3
+    if novas | grep -q "aguardando clientes" && ! novas | grep -q "o servidor saiu"; then
+        "$SCRIPTS/S99rdp" status && return 0
+    fi
+    echo "o serviço não subiu:" >&2
+    novas | tail -n 5 >&2
+    return 1
+}
+
+# Troca o conteúdo de um arquivo instalado com o da cópia guardada.
+trocar() { # <instalado> <guardado>
+    [ -f "$2" ] || return 0
+    # A cópia temporária fica fora da pasta de scripts do firmware.
+    rm -f "$BASE/troca"
+    [ ! -f "$1" ] || cp -p "$1" "$BASE/troca"
+    mv "$2" "$1"
+    [ ! -f "$BASE/troca" ] || mv "$BASE/troca" "$2"
+}
+trocar_versoes() {
+    trocar "$BASE/servidor-rdp" "$BASE/servidor-rdp.anterior"
+    trocar "$SCRIPTS/S99rdp" "$BASE/S99rdp.anterior"
+}
+
+# A versão guardada pode ser antiga e não conhecer opções novas: nada é pedido a
+# ela além de subir.
+if [ "$modo" = reverter ]; then
+    if [ ! -f "$CONF/config" ] || [ ! -x "$BASE/servidor-rdp.anterior" ]; then
+        echo "não há versão anterior para voltar (ela é guardada ao atualizar ou reinstalar)." >&2
+        echo "Nada foi alterado." >&2
+        exit 1
+    fi
+    parar
+    trocar_versoes
+    if partir; then
+        echo "versão anterior de volta; a que estava no ar ficou guardada"
+        exit 0
+    fi
+    parar
+    trocar_versoes
+    if partir >&2; then
+        echo "a versão que estava no ar foi restaurada" >&2
+    fi
+    exit 1
+fi
 
 (cd "$ORIGEM" && sha256sum -c SHA256SUMS >/dev/null)
 
@@ -29,13 +99,7 @@ if [ "$modo" = nla ]; then
     IFS= read -r senha_kvmd
 fi
 
-[ -x "$SCRIPTS/S99rdp" ] && "$SCRIPTS/S99rdp" stop || true
-# Instalações antigas não esperavam o servidor sair no stop.
-espera=0
-while command -v pidof >/dev/null 2>&1 && pidof servidor-rdp >/dev/null && [ "$espera" -lt 20 ]; do
-    sleep 1
-    espera=$((espera + 1))
-done
+parar
 
 umask 077
 mkdir -p "$BASE" "$CONF" "$SCRIPTS"
@@ -79,25 +143,7 @@ gravar_configuracao() {
 
 cp "$ORIGEM/S99rdp" "$SCRIPTS/S99rdp"
 chmod 700 "$SCRIPTS/S99rdp"
-# Log novo, para só olhar as linhas desta partida (o serviço está parado).
-[ ! -f "$LOG" ] || mv "$LOG" "$LOG.1"
-novas() { cat "$LOG" 2>/dev/null; }
-# Uma falha aqui não pode impedir a volta da versão anterior.
-"$SCRIPTS/S99rdp" start || true
-espera=0
-while ! novas | grep -q "aguardando clientes" && [ "$espera" -lt 15 ]; do
-    sleep 1
-    espera=$((espera + 1))
-done
-# Uma falha ao abrir a porta aparece logo depois dessa linha.
-sleep 3
-if novas | grep -q "aguardando clientes" && ! novas | grep -q "o servidor saiu"; then
-    "$SCRIPTS/S99rdp" status
-    exit 0
-fi
-
-echo "o serviço não subiu:" >&2
-novas | tail -n 5 >&2
+partir && exit 0
 if [ -x "$BASE/servidor-rdp.anterior" ]; then
     "$SCRIPTS/S99rdp" stop || true
     mv "$BASE/servidor-rdp.anterior" "$BASE/servidor-rdp"

@@ -48,6 +48,16 @@ Troca só o programa e o `S99rdp`; configuração e senhas ficam como estão, e 
 versão anterior volta se a nova não subir. Sem instalação no aparelho, avisa e
 não muda nada.
 
+Para voltar à versão guardada pela última atualização ou reinstalação:
+
+```sh
+./deploy/instalar.sh --reverter <ip-do-comet>
+```
+
+Troca o programa e o `S99rdp` pelos `.anterior` de `/userdata/rdp`, sem tocar na
+configuração nem nas senhas. A versão que estava no ar fica no lugar deles e
+volta sozinha se a antiga não subir. Sem versão guardada, avisa e não muda nada.
+
 **Uma atualização de firmware do Comet pode apagar a instalação** (e a chave
 SSH). Depois dela, confira com `S99rdp status` (veja o diagnóstico abaixo) e, se
 preciso, instale de novo.

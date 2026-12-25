@@ -6,6 +6,7 @@ uso() {
     cat <<'FIM'
 uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2]
      instalar.sh --atualizar <ip-do-comet>
+     instalar.sh --reverter <ip-do-comet>
   O último argumento é o layout do computador controlado (padrão us-intl).
   nla (padrão): senha própria do RDP, com 12 caracteres ou mais. A senha do
                 Comet fica gravada no aparelho, em arquivo que só o root lê.
@@ -13,6 +14,10 @@ uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2]
   --atualizar   troca só o programa e o script de partida de uma instalação;
                 configuração e senhas ficam como estão. Se a versão nova não
                 subir, a anterior volta.
+  --reverter    volta ao programa e ao script de partida guardados pela última
+                atualização ou reinstalação; configuração e senhas ficam como
+                estão. A versão que estava no ar fica guardada no lugar da
+                anterior, e volta se a anterior não subir.
   -h, --help    mostra esta ajuda
 FIM
 }
@@ -23,6 +28,7 @@ erro() {
 }
 
 atualizar=0
+reverter=0
 host=
 modo=
 teclado=
@@ -33,6 +39,7 @@ for a in "$@"; do
             exit 0
             ;;
         --atualizar) atualizar=1 ;;
+        --reverter) reverter=1 ;;
         -*) erro "opção desconhecida: $a" ;;
         *)
             if [ -z "$host" ]; then
@@ -52,6 +59,10 @@ done
     exit 2
 }
 destino="root@$host"
+if [ "$reverter" = 1 ]; then
+    [ "$atualizar" = 0 ] || erro "escolha --atualizar ou --reverter"
+    [ -z "$modo" ] || erro "--reverter mantém a configuração: informe só o endereço"
+fi
 if [ "$atualizar" = 1 ]; then
     [ -z "$modo" ] || erro "--atualizar mantém a configuração: informe só o endereço"
     modo=atualizar
@@ -61,6 +72,17 @@ teclado="${teclado:-us-intl}"
 case "$teclado" in us-intl | abnt2) ;; *) echo "teclado inválido: $teclado" >&2; exit 2 ;; esac
 case "$modo" in nla | tls | atualizar) ;; *) echo "modo inválido: $modo" >&2; exit 2 ;; esac
 cd "$(dirname "$0")"
+
+# Nada a compilar nem a perguntar: só o roteiro vai para o aparelho.
+if [ "$reverter" = 1 ]; then
+    roteiro=remoto.sh
+    # No pacote de uma Release ele está junto do binário.
+    [ -f "$roteiro" ] || roteiro=pacote/remoto.sh
+    ssh "$destino" 'rm -rf /tmp/rdp-pacote && mkdir /tmp/rdp-pacote && cat >/tmp/rdp-pacote/remoto.sh &&
+        { r=0; sh /tmp/rdp-pacote/remoto.sh reverter || r=$?; rm -rf /tmp/rdp-pacote; exit $r; }' <"$roteiro"
+    echo "pronto: conecte o cliente RDP em $host"
+    exit 0
+fi
 
 perguntar() {
     printf '%s: ' "$1" >&2

@@ -141,6 +141,19 @@ passwords stay as they are. If the new version does not start, the previous one
 is restored. If there is no installation on the device, it says so and changes
 nothing. `--help` lists the options.
 
+To go back to the version that was on the device before the last update:
+
+```sh
+./deploy/instalar.sh --reverter <comet-ip>               # from the release package
+./servidor-rdp/deploy/instalar.sh --reverter <comet-ip>  # from the source tree
+```
+
+It restores the program and the startup script kept by the last update or
+reinstallation; the configuration and the passwords stay as they are. The
+version that was running is kept instead, so running it again switches back, and
+it is restored by itself if the older one does not start. If no previous version
+was kept, it says so and changes nothing.
+
 > [!IMPORTANT]
 > **A firmware update of the Comet may erase the installation** (and your SSH
 > key). After updating the firmware, check the service (see
