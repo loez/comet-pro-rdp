@@ -150,7 +150,11 @@ mod testes {
     #[test]
     fn toques_no_us_internacional() {
         let toques = |c| Teclado::UsInternacional.toques(c);
-        let t = |codigo, shift, altgr| Toque { codigo, shift, altgr };
+        let t = |codigo, shift, altgr| Toque {
+            codigo,
+            shift,
+            altgr,
+        };
         let (liso, shift) = (|c| t(c, false, false), |c| t(c, true, false));
         let espaco = liso(57);
         assert_eq!(toques('a'), Some(vec![liso(30)]));
@@ -176,7 +180,10 @@ mod testes {
 
     #[test]
     fn abnt2_nao_altera() {
-        assert_eq!(Teclado::Abnt2.preparar("Ação 'x'"), ("Ação 'x'".to_owned(), 0));
+        assert_eq!(
+            Teclado::Abnt2.preparar("Ação 'x'"),
+            ("Ação 'x'".to_owned(), 0)
+        );
     }
 
     #[test]
@@ -187,7 +194,10 @@ mod testes {
             let (texto, fora) = layout.preparar(&original.replace("\r\n", "\r"));
             assert_eq!((texto.as_str(), fora), ("a b c... - d -> ef\n", 0));
         }
-        assert_eq!(Teclado::UsInternacional.toques('…').map(|t| t.len()), Some(3));
+        assert_eq!(
+            Teclado::UsInternacional.toques('…').map(|t| t.len()),
+            Some(3)
+        );
         assert_eq!(Teclado::Abnt2.toques('\u{a0}'), Teclado::Abnt2.toques(' '));
     }
 
@@ -197,6 +207,9 @@ mod testes {
             Teclado::UsInternacional.preparar("1€ 2° § ¿ ´ 😀 é"),
             ("1 2     'e".to_owned(), 6)
         );
-        assert_eq!(Teclado::Abnt2.preparar("§° ₢ 😀 ã"), ("§°   ã".to_owned(), 2));
+        assert_eq!(
+            Teclado::Abnt2.preparar("§° ₢ 😀 ã"),
+            ("§°   ã".to_owned(), 2)
+        );
     }
 }

@@ -22,7 +22,8 @@ impl Arquivo {
     fn novo() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
-        let caminho = std::env::temp_dir().join(format!("kvmd::teste-{}-{n}.h264", std::process::id()));
+        let caminho =
+            std::env::temp_dir().join(format!("kvmd::teste-{}-{n}.h264", std::process::id()));
         let _ = std::fs::remove_file(&caminho);
         Self(caminho)
     }
@@ -35,7 +36,11 @@ impl Drop for Arquivo {
 }
 
 fn fita() -> Fita {
-    Fita::carregar(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/amostras/teste.h264"))).unwrap()
+    Fita::carregar(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/amostras/teste.h264"
+    )))
+    .unwrap()
 }
 
 fn abrir(caminho: &Path) -> FluxoVideo {
@@ -69,7 +74,10 @@ impl Bancada {
     /// Publica o próximo quadro e espera o leitor passar por ele.
     fn passo(&mut self) -> Option<usize> {
         self.captura += 1.0 / QPS;
-        let indice = self.reprodutor.passo(&mut self.produtor, self.captura).unwrap();
+        let indice = self
+            .reprodutor
+            .passo(&mut self.produtor, self.captura)
+            .unwrap();
         self.esperar_leitor();
         indice
     }
@@ -106,7 +114,10 @@ impl Bancada {
     fn retido(&mut self, fluxo: &mut FluxoVideo) -> usize {
         let indice = self.passo().expect("publicado");
         std::thread::sleep(Duration::from_millis(5));
-        assert!(fluxo.quadros.try_recv().is_err(), "o quadro {indice} não podia sair");
+        assert!(
+            fluxo.quadros.try_recv().is_err(),
+            "o quadro {indice} não podia sair"
+        );
         indice
     }
 }
@@ -140,15 +151,27 @@ fn comeco_no_meio_do_gop_pede_idr() {
     let mut b = Bancada::nova(&arquivo.0);
     // O quadro que já está no sink é um P, e o primeiro pedido é ignorado.
     b.reprodutor.proximo = 5;
-    let p = Publicacao { largura: 1920, altura: 1080, formato: produtor::H264, gop: 60, chave: false, captura: agora() };
-    b.produtor.publicar(&b.reprodutor.fita.quadros[5].clone(), &p).unwrap();
+    let p = Publicacao {
+        largura: 1920,
+        altura: 1080,
+        formato: produtor::H264,
+        gop: 60,
+        chave: false,
+        captura: agora(),
+    };
+    b.produtor
+        .publicar(&b.reprodutor.fita.quadros[5].clone(), &p)
+        .unwrap();
     let mut fluxo = abrir(&arquivo.0);
     b.esperar_leitor();
     assert!(b.produtor.idr_pedido());
     assert!(fluxo.quadros.try_recv().is_err());
 
     let (indice, quadro) = b.entregue(&mut fluxo);
-    assert!(quadro.idr, "o produtor atende o pedido saltando para um IDR");
+    assert!(
+        quadro.idr,
+        "o produtor atende o pedido saltando para um IDR"
+    );
     assert_eq!(indice, 60);
 }
 
@@ -218,7 +241,10 @@ fn repoe_sps_e_pps() {
             let t = tipos(&quadro.dados);
             assert_eq!(&t[..2], [7, 8]);
             assert_eq!(t.iter().filter(|&&x| x == 7).count(), 1);
-            assert!(quadro.dados.len() > produtor::sem_parametros(&b.reprodutor.fita.quadros[indice]).len());
+            assert!(
+                quadro.dados.len()
+                    > produtor::sem_parametros(&b.reprodutor.fita.quadros[indice]).len()
+            );
         }
     }
 }
@@ -249,7 +275,10 @@ fn sessao_lenta_nao_recebe_p_depois_do_buraco() {
     }
     // O canal encheu com os primeiros; o resto foi descartado.
     for esperado in 0..servidor_rdp::video::FILA {
-        assert_eq!(b.receber(&mut fluxo).dados, b.reprodutor.fita.quadros[esperado]);
+        assert_eq!(
+            b.receber(&mut fluxo).dados,
+            b.reprodutor.fita.quadros[esperado]
+        );
     }
     assert!(fluxo.quadros.try_recv().is_err());
     b.liberar_idr();
@@ -272,7 +301,11 @@ fn arquivo_que_aparece_some_e_volta() {
     std::thread::sleep(Duration::from_millis(250));
     let marca = b.produtor.ultimo_cliente();
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(b.produtor.ultimo_cliente(), marca, "o mapa antigo foi largado");
+    assert_eq!(
+        b.produtor.ultimo_cliente(),
+        marca,
+        "o mapa antigo foi largado"
+    );
 
     let mut novo = Bancada::nova(&arquivo.0);
     let (indice, quadro) = novo.entregue(&mut fluxo);
@@ -300,7 +333,10 @@ fn arquivo_truncado_nao_derruba() {
     let mut b = Bancada::nova(&arquivo.0);
     let mut fluxo = abrir(&arquivo.0);
     b.entregue(&mut fluxo);
-    let alvo = std::fs::OpenOptions::new().write(true).open(&arquivo.0).unwrap();
+    let alvo = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&arquivo.0)
+        .unwrap();
     alvo.set_len(0).unwrap();
     std::thread::sleep(Duration::from_millis(150));
     drop(b);
@@ -318,7 +354,11 @@ fn outra_versao_do_protocolo_nao_e_lida() {
     reprodutor.passo(&mut produtor, agora()).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert!(fluxo.quadros.try_recv().is_err());
-    assert_eq!(produtor.ultimo_cliente(), 0.0, "não se escreve num protocolo desconhecido");
+    assert_eq!(
+        produtor.ultimo_cliente(),
+        0.0,
+        "não se escreve num protocolo desconhecido"
+    );
 }
 
 #[test]
@@ -342,8 +382,14 @@ fn contrato_sob_carga() {
     let mut produtor = Produtor::criar(&arquivo.0).unwrap();
     let mut reprodutor = Reprodutor::novo(fita(), 1920, 1080);
     reprodutor.perder_a_cada = Some(37);
-    let indices: std::collections::HashMap<Vec<u8>, usize> =
-        reprodutor.fita.quadros.iter().cloned().enumerate().map(|(i, q)| (q, i)).collect();
+    let indices: std::collections::HashMap<Vec<u8>, usize> = reprodutor
+        .fita
+        .quadros
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, q)| (q, i))
+        .collect();
     let chaves = reprodutor.fita.chaves.clone();
     let total = chaves.len();
     let mut fluxo = abrir(&arquivo.0);
@@ -356,8 +402,11 @@ fn contrato_sob_carga() {
                 std::thread::sleep(Duration::from_secs_f64(1.0 / QPS));
                 n += 1;
                 if n.is_multiple_of(100) {
-                    (reprodutor.largura, reprodutor.altura) =
-                        if reprodutor.largura == 1920 { (1280, 720) } else { (1920, 1080) };
+                    (reprodutor.largura, reprodutor.altura) = if reprodutor.largura == 1920 {
+                        (1280, 720)
+                    } else {
+                        (1920, 1080)
+                    };
                     reprodutor.ir_para_idr();
                 }
                 reprodutor.passo(&mut produtor, agora()).unwrap();

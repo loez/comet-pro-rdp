@@ -14,10 +14,10 @@ use tracing::{debug, info, warn};
 
 use crate::comum::Dimensoes;
 
-mod teclado;
 mod conversor;
 mod http;
 mod sessao;
+mod teclado;
 mod teclas;
 
 use conversor::Evento;
@@ -112,7 +112,12 @@ impl Kvmd {
 
     /// Faz login e abre a sessão de websocket (`/ws?stream=1`), que também
     /// mantém o streamer ligado. Substitui uma sessão anterior.
-    pub async fn entrar(&self, usuario: &str, senha: &str, ip: IpAddr) -> anyhow::Result<ResultadoLogin> {
+    pub async fn entrar(
+        &self,
+        usuario: &str,
+        senha: &str,
+        ip: IpAddr,
+    ) -> anyhow::Result<ResultadoLogin> {
         self.sair().await;
         let Some(socket) = self.socket() else {
             self.iniciar(sessao::registrar);
@@ -173,7 +178,10 @@ impl Kvmd {
         // imediata não passar despercebida.
         let mut atual = travar(&self.interno.atual);
         let tarefa = tarefa(self.clone(), pontas);
-        let vigia = VigiaPanico { kvmd: self.clone(), id };
+        let vigia = VigiaPanico {
+            kvmd: self.clone(),
+            id,
+        };
         let tarefa = tokio::spawn(async move {
             let _vigia = vigia;
             tarefa.await;
@@ -197,7 +205,10 @@ impl Kvmd {
         let ativa = travar(&self.interno.atual).take();
         if let Some(Ativa { parar, tarefa, .. }) = ativa {
             drop(parar);
-            if tokio::time::timeout(Duration::from_secs(12), tarefa).await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(12), tarefa)
+                .await
+                .is_err()
+            {
                 warn!("a sessão no kvmd demorou a encerrar");
             }
         }
@@ -278,7 +289,12 @@ impl Kvmd {
     }
 }
 
-async fn abrir(socket: PathBuf, usuario: String, senha: String, ip: IpAddr) -> anyhow::Result<Login> {
+async fn abrir(
+    socket: PathBuf,
+    usuario: String,
+    senha: String,
+    ip: IpAddr,
+) -> anyhow::Result<Login> {
     let token = match http::entrar(&socket, &usuario, &senha, ip).await? {
         http::Autenticacao::Token(token) => token,
         http::Autenticacao::Recusado => return Ok(Login::Negado(ResultadoLogin::Recusado)),
@@ -327,7 +343,11 @@ mod testes {
 
     #[tokio::test]
     async fn panico_na_entrada_derruba_a_sessao() {
-        let opcoes = OpcoesEntrada { rolagem: 4, bitrate: 0, teclado: Default::default() };
+        let opcoes = OpcoesEntrada {
+            rolagem: 4,
+            bitrate: 0,
+            teclado: Default::default(),
+        };
         let kvmd = Kvmd::novo(None, Dimensoes::nova(1920, 1080), opcoes);
         let quedas = Arc::new(AtomicU64::new(0));
         let contador = Arc::clone(&quedas);

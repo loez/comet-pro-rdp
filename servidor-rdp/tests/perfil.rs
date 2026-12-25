@@ -4,5 +4,10 @@
 #[test]
 fn release_nao_aborta_em_panico() {
     let manifesto = include_str!("../Cargo.toml");
-    assert!(!manifesto.lines().any(|l| l.split('#').next().unwrap_or_default().contains("\"abort\"")));
+    assert!(!manifesto.lines().any(|l| {
+        l.split('#')
+            .next()
+            .unwrap_or_default()
+            .contains("\"abort\"")
+    }));
 }

@@ -77,7 +77,10 @@ fn ler_leds(texto: &str) -> Option<(bool, bool)> {
     if teclado["online"].as_bool() == Some(false) {
         return None;
     }
-    Some((teclado["leds"]["caps"].as_bool()?, teclado["leds"]["num"].as_bool()?))
+    Some((
+        teclado["leds"]["caps"].as_bool()?,
+        teclado["leds"]["num"].as_bool()?,
+    ))
 }
 
 pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
@@ -88,10 +91,15 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
     // Ajustes globais; a falha de um deles não impede a sessão.
     let ajustes = tokio::spawn({
         let (socket, token) = (socket.clone(), token.clone());
-        let mut caminhos =
-            vec!["/hid/set_params?mouse_output=usb".to_owned(), "/streamer/set_params?gl_webrtc=0".to_owned()];
+        let mut caminhos = vec![
+            "/hid/set_params?mouse_output=usb".to_owned(),
+            "/streamer/set_params?gl_webrtc=0".to_owned(),
+        ];
         if kvmd.opcoes().bitrate > 0 {
-            caminhos.push(format!("/streamer/set_params?h264_bitrate={}", kvmd.opcoes().bitrate));
+            caminhos.push(format!(
+                "/streamer/set_params?h264_bitrate={}",
+                kvmd.opcoes().bitrate
+            ));
         }
         async move {
             for caminho in &caminhos {

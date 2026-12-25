@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ironrdp_server::{
-    ConnectionHandler, ConnectionInfo, CredentialDecision, CredentialValidationError, CredentialValidator, Credentials,
-    PostConnectionAction, ServerError,
+    ConnectionHandler, ConnectionInfo, CredentialDecision, CredentialValidationError,
+    CredentialValidator, Credentials, PostConnectionAction, ServerError,
 };
 use tracing::{debug, info, warn};
 
@@ -20,9 +20,13 @@ use crate::kvmd::{Kvmd, ResultadoLogin};
 #[derive(Debug, Clone)]
 pub enum Modo {
     /// NLA com senha própria do RDP. A credencial do kvmd é opcional e separada.
-    Nla { credencial_kvmd: Option<(String, String)> },
+    Nla {
+        credencial_kvmd: Option<(String, String)>,
+    },
     /// TLS sem NLA: a senha digitada é validada no kvmd.
-    Tls { senha_propria: Option<(String, String)> },
+    Tls {
+        senha_propria: Option<(String, String)>,
+    },
 }
 
 pub struct Login {
@@ -51,7 +55,8 @@ impl Registro {
     }
 
     fn falhar(&mut self, agora: Instant, maximo: usize) {
-        self.falhas.retain(|&f| agora.saturating_duration_since(f) < JANELA);
+        self.falhas
+            .retain(|&f| agora.saturating_duration_since(f) < JANELA);
         self.falhas.push(agora);
         if self.falhas.len() >= maximo {
             self.falhas.clear();
@@ -82,7 +87,10 @@ impl Limitador {
 
     pub fn falha(&mut self, ip: IpAddr, agora: Instant) {
         self.por_ip.retain(|_, r| !r.vazio(agora));
-        self.por_ip.entry(ip).or_default().falhar(agora, FALHAS_POR_IP);
+        self.por_ip
+            .entry(ip)
+            .or_default()
+            .falhar(agora, FALHAS_POR_IP);
         self.total.falhar(agora, FALHAS_NO_TOTAL);
     }
 
@@ -129,7 +137,10 @@ struct Validador {
 
 #[async_trait::async_trait]
 impl CredentialValidator for Validador {
-    async fn validate(&self, credenciais: &Credentials) -> Result<CredentialDecision, CredentialValidationError> {
+    async fn validate(
+        &self,
+        credenciais: &Credentials,
+    ) -> Result<CredentialDecision, CredentialValidationError> {
         let Some(ip) = travar(&self.estado).atual else {
             warn!("login sem endereço de origem: recusado");
             return Ok(CredentialDecision::Reject);
@@ -193,7 +204,9 @@ impl ConnectionHandler for Conexoes {
     }
 
     fn on_authenticated(&mut self, success: bool, _reason: Option<&str>) {
-        let Some(ip) = travar(&self.estado).atual else { return };
+        let Some(ip) = travar(&self.estado).atual else {
+            return;
+        };
         if success {
             travar(&self.estado).limitador.sucesso(ip);
         } else {
@@ -202,7 +215,9 @@ impl ConnectionHandler for Conexoes {
     }
 
     fn on_connection_info(&mut self, _info: &ConnectionInfo) {
-        let Some(ip) = travar(&self.estado).atual else { return };
+        let Some(ip) = travar(&self.estado).atual else {
+            return;
+        };
         // Uma reativação repete a chamada: o início é registrado uma vez só.
         if self.sessao.replace(ip).is_none() {
             info!(%ip, "sessão iniciada");
@@ -239,12 +254,20 @@ pub fn criar(kvmd: Kvmd, modo: Modo) -> Login {
                 senha_propria,
                 estado: Arc::clone(&estado),
             };
-            (None, Some(Arc::new(validador) as Arc<dyn CredentialValidator>))
+            (
+                None,
+                Some(Arc::new(validador) as Arc<dyn CredentialValidator>),
+            )
         }
     };
     Login {
         validador,
-        conexoes: Box::new(Conexoes { kvmd, nla, estado, sessao: None }),
+        conexoes: Box::new(Conexoes {
+            kvmd,
+            nla,
+            estado,
+            sessao: None,
+        }),
     }
 }
 

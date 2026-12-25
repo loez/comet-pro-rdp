@@ -18,13 +18,19 @@ pub struct Arquivo {
 
 impl Arquivo {
     pub fn novo(caminho: &Path, largura: u16, altura: u16, quadros_por_segundo: u32) -> Self {
-        Self { caminho: caminho.to_owned(), largura, altura, quadros_por_segundo }
+        Self {
+            caminho: caminho.to_owned(),
+            largura,
+            altura,
+            quadros_por_segundo,
+        }
     }
 }
 
 impl FonteVideo for Arquivo {
     fn abrir(&self) -> anyhow::Result<FluxoVideo> {
-        let dados = std::fs::read(&self.caminho).with_context(|| format!("lendo {}", self.caminho.display()))?;
+        let dados = std::fs::read(&self.caminho)
+            .with_context(|| format!("lendo {}", self.caminho.display()))?;
         let quadros: Vec<Quadro> = separar_quadros(&dados)
             .into_iter()
             .map(|q| Quadro {
@@ -34,7 +40,10 @@ impl FonteVideo for Arquivo {
                 altura: self.altura,
             })
             .collect();
-        ensure!(quadros.first().is_some_and(|q| q.idr), "o arquivo precisa começar por um IDR e ter AUD");
+        ensure!(
+            quadros.first().is_some_and(|q| q.idr),
+            "o arquivo precisa começar por um IDR e ter AUD"
+        );
 
         let (envio, recepcao) = mpsc::channel(FILA);
         let intervalo = Duration::from_secs(1) / self.quadros_por_segundo;
@@ -54,7 +63,10 @@ impl FonteVideo for Arquivo {
                 }
             }
         });
-        Ok(FluxoVideo { quadros: recepcao, idr: PedidoIdr::default() })
+        Ok(FluxoVideo {
+            quadros: recepcao,
+            idr: PedidoIdr::default(),
+        })
     }
 }
 
@@ -72,7 +84,11 @@ fn separar_quadros(dados: &[u8]) -> Vec<&[u8]> {
         }
     }
     let fins = inicios.iter().skip(1).copied().chain([dados.len()]);
-    inicios.iter().zip(fins).map(|(&a, b)| &dados[a..b]).collect()
+    inicios
+        .iter()
+        .zip(fins)
+        .map(|(&a, b)| &dados[a..b])
+        .collect()
 }
 
 #[cfg(test)]
@@ -81,7 +97,9 @@ mod testes {
 
     #[test]
     fn separa_nos_delimitadores() {
-        let fluxo = [0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x65, 1, 0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 2];
+        let fluxo = [
+            0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x65, 1, 0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 2,
+        ];
         let quadros = separar_quadros(&fluxo);
         assert_eq!(quadros.len(), 2);
         assert_eq!(quadros[0], &fluxo[..11]);

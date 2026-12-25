@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory};
 use ironrdp_cliprdr::pdu::{
-    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
-    FormatDataRequest, FormatDataResponse, LockDataId,
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
 };
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_server::{CliprdrServerFactory, ServerEvent, ServerEventSender};
@@ -73,7 +73,8 @@ impl ServerEventSender for Fabrica {
         // sem cliente conectado, ao contrário de `Quit`, que pararia o servidor.
         let remetente = sender.clone();
         self.kvmd.ao_cair(Arc::new(move || {
-            let motivo = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
+            let motivo =
+                ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
             let _ = remetente.send(ServerEvent::Disconnect(motivo));
         }));
         *travar(&self.remetente) = Some(sender);
@@ -151,11 +152,17 @@ impl CliprdrBackend for Recebimento {
 
     fn on_request_format_list(&mut self) {}
 
-    fn on_process_negotiated_capabilities(&mut self, _capabilities: ClipboardGeneralCapabilityFlags) {}
+    fn on_process_negotiated_capabilities(
+        &mut self,
+        _capabilities: ClipboardGeneralCapabilityFlags,
+    ) {
+    }
 
     fn on_remote_copy(&mut self, formatos: &[ClipboardFormat]) {
         travar(&self.texto).take();
-        self.ha_texto = formatos.iter().any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT);
+        self.ha_texto = formatos
+            .iter()
+            .any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT);
         if !self.ha_texto {
             return;
         }
@@ -177,7 +184,10 @@ impl CliprdrBackend for Recebimento {
         }
         match ler_texto(&resposta) {
             Ok(texto) => *travar(&self.texto) = (!texto.is_empty()).then_some(texto),
-            Err(Recusa::Grande) => warn!(limite = TEXTO_MAXIMO, "texto copiado passa do limite: ignorado por inteiro"),
+            Err(Recusa::Grande) => warn!(
+                limite = TEXTO_MAXIMO,
+                "texto copiado passa do limite: ignorado por inteiro"
+            ),
             Err(Recusa::Invalido) => warn!("texto copiado inválido: ignorado"),
         }
     }

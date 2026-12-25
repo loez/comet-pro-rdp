@@ -38,8 +38,11 @@ async fn requisitar(
     prazo: Duration,
 ) -> anyhow::Result<(StatusCode, Bytes)> {
     let pedido = async {
-        let fluxo = UnixStream::connect(socket).await.context("conectando ao kvmd")?;
-        let (mut remetente, conexao) = hyper::client::conn::http1::handshake(TokioIo::new(fluxo)).await?;
+        let fluxo = UnixStream::connect(socket)
+            .await
+            .context("conectando ao kvmd")?;
+        let (mut remetente, conexao) =
+            hyper::client::conn::http1::handshake(TokioIo::new(fluxo)).await?;
         let mut pedido = Request::post(caminho)
             .header("Host", "localhost")
             .header("User-Agent", AGENTE);
@@ -81,19 +84,31 @@ fn codificar(valor: &str) -> String {
         .collect()
 }
 
-pub async fn entrar(socket: &Path, usuario: &str, senha: &str, ip: IpAddr) -> anyhow::Result<Autenticacao> {
-    let corpo = format!("user={}&passwd={}&expire=0", codificar(usuario), codificar(senha));
+pub async fn entrar(
+    socket: &Path,
+    usuario: &str,
+    senha: &str,
+    ip: IpAddr,
+) -> anyhow::Result<Autenticacao> {
+    let corpo = format!(
+        "user={}&passwd={}&expire=0",
+        codificar(usuario),
+        codificar(senha)
+    );
     let ip = ip.to_string();
     let cabecalhos = [
         ("Content-Type", "application/x-www-form-urlencoded"),
         ("X-Real-IP", ip.as_str()),
     ];
-    let (status, corpo) = requisitar(socket, "/auth/login", &cabecalhos, corpo.into(), PRAZO).await?;
+    let (status, corpo) =
+        requisitar(socket, "/auth/login", &cabecalhos, corpo.into(), PRAZO).await?;
     let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap_or_default();
     let resultado = &json["result"];
     Ok(match status.as_u16() {
         200 => {
-            if resultado["two_step_required"].as_bool() == Some(true) || resultado.get("two_step_token").is_some() {
+            if resultado["two_step_required"].as_bool() == Some(true)
+                || resultado.get("two_step_token").is_some()
+            {
                 Autenticacao::DoisPassos
             } else {
                 let token = resultado["token"].as_str().context("login sem token")?;
@@ -103,15 +118,26 @@ pub async fn entrar(socket: &Path, usuario: &str, senha: &str, ip: IpAddr) -> an
         // 400: usuário ou senha fora do formato aceito pelo kvmd.
         400 | 401 | 403 => Autenticacao::Recusado,
         429 => {
-            let segundos = resultado["remaining_time"].as_f64().map_or(600, |s| s.max(0.0) as u64);
+            let segundos = resultado["remaining_time"]
+                .as_f64()
+                .map_or(600, |s| s.max(0.0) as u64);
             Autenticacao::Bloqueado { segundos }
         }
         _ => bail!("o kvmd respondeu {status} ao login"),
     })
 }
 
-async fn com_token(socket: &Path, caminho: &str, token: &str, corpo: Bytes, prazo: Duration) -> anyhow::Result<()> {
-    let cabecalhos = [("Token", token), ("Content-Type", "text/plain; charset=utf-8")];
+async fn com_token(
+    socket: &Path,
+    caminho: &str,
+    token: &str,
+    corpo: Bytes,
+    prazo: Duration,
+) -> anyhow::Result<()> {
+    let cabecalhos = [
+        ("Token", token),
+        ("Content-Type", "text/plain; charset=utf-8"),
+    ];
     let (status, _) = requisitar(socket, caminho, &cabecalhos, corpo, prazo).await?;
     if !status.is_success() {
         bail!("o kvmd respondeu {status} a {caminho}");
@@ -127,11 +153,19 @@ pub async fn sair(socket: &Path, token: &str) -> anyhow::Result<()> {
     chamar(socket, "/auth/logout", token).await
 }
 
-pub async fn digitar(socket: &Path, token: &str, texto: String, teclado: Teclado) -> anyhow::Result<()> {
+pub async fn digitar(
+    socket: &Path,
+    token: &str,
+    texto: String,
+    teclado: Teclado,
+) -> anyhow::Result<()> {
     let (texto, fora) = teclado.preparar(&texto);
     if fora > 0 {
         // Só a quantidade: o texto copiado nunca vai para o log.
-        warn!(caracteres = fora, "caracteres sem tecla no layout ficaram de fora");
+        warn!(
+            caracteres = fora,
+            "caracteres sem tecla no layout ficaram de fora"
+        );
     }
     com_token(
         socket,
@@ -146,7 +180,9 @@ pub async fn digitar(socket: &Path, token: &str, texto: String, teclado: Teclado
 /// Abre `/ws?stream=1`, que também mantém o streamer ligado.
 pub async fn abrir_canal(socket: &Path, token: &str) -> anyhow::Result<Canal> {
     let abertura = async {
-        let fluxo = UnixStream::connect(socket).await.context("conectando ao kvmd")?;
+        let fluxo = UnixStream::connect(socket)
+            .await
+            .context("conectando ao kvmd")?;
         let mut pedido = "ws://localhost/ws?stream=1".into_client_request()?;
         pedido
             .headers_mut()

@@ -29,7 +29,10 @@ pub const DADOS: usize = 3 * 1024 * 1024;
 const TTL_CLIENTE: f64 = 10.0;
 
 pub fn agora() -> f64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: `ts` é válido para escrita.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
@@ -63,7 +66,12 @@ impl Produtor {
     }
 
     pub fn criar_com_versao(caminho: &Path, versao: u32) -> io::Result<Self> {
-        let arquivo = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(caminho)?;
+        let arquivo = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(caminho)?;
         arquivo.set_len((CABECALHO + DADOS) as u64)?;
         // SAFETY: descritor válido e arquivo com o tamanho pedido.
         let mapa = unsafe {
@@ -79,8 +87,19 @@ impl Produtor {
         if mapa == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let mut produtor = Self { arquivo, mapa: mapa.cast(), versao };
-        let vazio = Publicacao { largura: 0, altura: 0, formato: 0, gop: 0, chave: false, captura: 0.0 };
+        let mut produtor = Self {
+            arquivo,
+            mapa: mapa.cast(),
+            versao,
+        };
+        let vazio = Publicacao {
+            largura: 0,
+            altura: 0,
+            formato: 0,
+            gop: 0,
+            chave: false,
+            captura: 0.0,
+        };
         produtor.publicar(&[], &vazio)?;
         Ok(produtor)
     }
@@ -100,7 +119,8 @@ impl Produtor {
         let prazo = Instant::now() + Duration::from_secs(1);
         loop {
             // SAFETY: descritor válido.
-            if unsafe { libc::flock(self.arquivo.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            if unsafe { libc::flock(self.arquivo.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+            {
                 return Ok(true);
             }
             let erro = io::Error::last_os_error();
@@ -120,7 +140,9 @@ impl Produtor {
             return Ok(false);
         }
         // SAFETY: `dados` cabe na área mapeada depois do cabeçalho.
-        unsafe { std::ptr::copy_nonoverlapping(dados.as_ptr(), self.mapa.add(CABECALHO), dados.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(dados.as_ptr(), self.mapa.add(CABECALHO), dados.len())
+        };
         self.gravar(0x18, dados.len() as u64);
         self.gravar(0x2C, quadro.largura);
         self.gravar(0x30, quadro.altura);
@@ -180,7 +202,8 @@ pub struct Fita {
 
 impl Fita {
     pub fn carregar(caminho: &Path) -> anyhow::Result<Self> {
-        let dados = std::fs::read(caminho).with_context(|| format!("lendo {}", caminho.display()))?;
+        let dados =
+            std::fs::read(caminho).with_context(|| format!("lendo {}", caminho.display()))?;
         let mut quadros: Vec<Vec<u8>> = Vec::new();
         for (inicio, fim) in nals(&dados) {
             match dados[inicio.1] & 0x1f {
@@ -194,13 +217,20 @@ impl Fita {
         }
         quadros.retain(|q| !q.is_empty());
         let chaves: Vec<bool> = quadros.iter().map(|q| tipos(q).contains(&5)).collect();
-        ensure!(chaves.first() == Some(&true), "o arquivo precisa ter AUD e começar por um IDR");
+        ensure!(
+            chaves.first() == Some(&true),
+            "o arquivo precisa ter AUD e começar por um IDR"
+        );
         Ok(Self { quadros, chaves })
     }
 
     /// Distância entre os dois primeiros IDR.
     fn gop(&self) -> u32 {
-        self.chaves.iter().skip(1).position(|&c| c).map_or(self.quadros.len(), |p| p + 1) as u32
+        self.chaves
+            .iter()
+            .skip(1)
+            .position(|&c| c)
+            .map_or(self.quadros.len(), |p| p + 1) as u32
     }
 }
 
@@ -216,13 +246,21 @@ fn nals(dados: &[u8]) -> Vec<((usize, usize), usize)> {
             i += 1;
         }
     }
-    let fins: Vec<usize> = inicios.iter().skip(1).map(|p| p.0).chain([dados.len()]).collect();
+    let fins: Vec<usize> = inicios
+        .iter()
+        .skip(1)
+        .map(|p| p.0)
+        .chain([dados.len()])
+        .collect();
     inicios.into_iter().zip(fins).collect()
 }
 
 /// Tipos dos NALs de um quadro.
 pub fn tipos(quadro: &[u8]) -> Vec<u8> {
-    nals(quadro).iter().map(|(inicio, _)| quadro[inicio.1] & 0x1f).collect()
+    nals(quadro)
+        .iter()
+        .map(|(inicio, _)| quadro[inicio.1] & 0x1f)
+        .collect()
 }
 
 /// O mesmo quadro sem SPS e PPS.
@@ -268,7 +306,10 @@ impl Reprodutor {
     /// Avança até o próximo IDR da fita.
     pub fn ir_para_idr(&mut self) {
         let total = self.fita.quadros.len();
-        if let Some(i) = (0..total).map(|d| (self.proximo + d) % total).find(|&i| self.fita.chaves[i]) {
+        if let Some(i) = (0..total)
+            .map(|d| (self.proximo + d) % total)
+            .find(|&i| self.fita.chaves[i])
+        {
             self.proximo = i;
         }
     }
@@ -277,14 +318,21 @@ impl Reprodutor {
     /// por segundo, saltando para o próximo IDR da fita. Devolve o índice do
     /// quadro publicado.
     pub fn passo(&mut self, produtor: &mut Produtor, captura: f64) -> io::Result<Option<usize>> {
-        if produtor.idr_pedido() && self.ultimo_idr_forcado.is_none_or(|antes| captura - antes >= 1.0) {
+        if produtor.idr_pedido()
+            && self
+                .ultimo_idr_forcado
+                .is_none_or(|antes| captura - antes >= 1.0)
+        {
             self.ultimo_idr_forcado = Some(captura);
             self.ir_para_idr();
         }
         let indice = self.proximo;
         self.proximo = (indice + 1) % self.fita.quadros.len();
         self.passos += 1;
-        if self.perder_a_cada.is_some_and(|n| n > 0 && self.passos.is_multiple_of(n)) {
+        if self
+            .perder_a_cada
+            .is_some_and(|n| n > 0 && self.passos.is_multiple_of(n))
+        {
             return Ok(None);
         }
         let dados = &self.fita.quadros[indice];
@@ -336,7 +384,9 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             _ => {
-                let valor = args.next().with_context(|| format!("falta o valor de {chave}\n{AJUDA}"))?;
+                let valor = args
+                    .next()
+                    .with_context(|| format!("falta o valor de {chave}\n{AJUDA}"))?;
                 match chave.as_str() {
                     "--saida" => saida = Some(PathBuf::from(valor)),
                     "--entrada" => entrada = valor.into(),
@@ -347,8 +397,9 @@ fn main() -> anyhow::Result<()> {
                     "--perder-a-cada" => perder = Some(valor.parse()?),
                     "--trocar-a-cada" => trocar = Some(valor.parse::<u64>()?),
                     "--alternativa" => {
-                        let (resolucao, arquivo) =
-                            valor.split_once(',').map_or((valor.as_str(), None), |(r, a)| (r, Some(a)));
+                        let (resolucao, arquivo) = valor
+                            .split_once(',')
+                            .map_or((valor.as_str(), None), |(r, a)| (r, Some(a)));
                         let (l, a) = resolucao.split_once('x').context("use LxA")?;
                         (alt_largura, alt_altura) = (l.parse()?, a.parse()?);
                         alt_entrada = arquivo.map(PathBuf::from);
@@ -361,7 +412,8 @@ fn main() -> anyhow::Result<()> {
     let saida = saida.with_context(|| format!("falta --saida\n{AJUDA}"))?;
     ensure!(fps > 0, "--fps deve ser maior que zero");
     ensure!(
-        std::fs::canonicalize(&saida).ok() != std::fs::canonicalize(&entrada).ok() || !saida.exists(),
+        std::fs::canonicalize(&saida).ok() != std::fs::canonicalize(&entrada).ok()
+            || !saida.exists(),
         "--saida não pode ser o arquivo de entrada"
     );
 

@@ -1,8 +1,8 @@
 //! Liga a fonte de vídeo ao canal gráfico do RDP (MS-RDPEGFX, AVC420).
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ironrdp_egfx::annex_b::{AccessUnit, ParameterSets};
@@ -10,8 +10,9 @@ use ironrdp_egfx::pdu::{Avc420Region, CapabilitiesAdvertisePdu, CapabilitySet};
 use ironrdp_egfx::server::GraphicsPipelineHandler;
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_server::{
-    DesktopSize, DisplayContext, DisplayUpdate, EgfxServerMessage, GfxContext, GfxServerFactory, GfxServerHandle,
-    RdpServerDisplay, RdpServerDisplayUpdates, ServerEvent, ServerEventSender, ServerResult,
+    DesktopSize, DisplayContext, DisplayUpdate, EgfxServerMessage, GfxContext, GfxServerFactory,
+    GfxServerHandle, RdpServerDisplay, RdpServerDisplayUpdates, ServerEvent, ServerEventSender,
+    ServerResult,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -82,10 +83,21 @@ pub struct Tela {
     ocultar_ponteiro: bool,
 }
 
-pub fn criar_video(fonte: Arc<dyn FonteVideo>, dimensoes: Dimensoes, ocultar_ponteiro: bool) -> (Grafico, Tela) {
+pub fn criar_video(
+    fonte: Arc<dyn FonteVideo>,
+    dimensoes: Dimensoes,
+    ocultar_ponteiro: bool,
+) -> (Grafico, Tela) {
     let remetente = Remetente::default();
-    let grafico = Grafico { remetente: Arc::clone(&remetente) };
-    let tela = Tela { remetente, fonte, dimensoes, ocultar_ponteiro };
+    let grafico = Grafico {
+        remetente: Arc::clone(&remetente),
+    };
+    let tela = Tela {
+        remetente,
+        fonte,
+        dimensoes,
+        ocultar_ponteiro,
+    };
     (grafico, tela)
 }
 
@@ -96,7 +108,10 @@ impl RdpServerDisplay for Tela {
         DesktopSize { width, height }
     }
 
-    async fn updates(&mut self, ctx: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+    async fn updates(
+        &mut self,
+        ctx: DisplayContext,
+    ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
         let mut tarefa = None;
         if let Some(grafico) = ctx.gfx_handle.clone() {
             match self.fonte.abrir() {
@@ -115,7 +130,10 @@ impl RdpServerDisplay for Tela {
         } else {
             warn!("cliente sem canal gráfico: não há imagem para enviar");
         }
-        Ok(Box::new(Atualizacoes { tarefa, ocultar_ponteiro: self.ocultar_ponteiro }))
+        Ok(Box::new(Atualizacoes {
+            tarefa,
+            ocultar_ponteiro: self.ocultar_ponteiro,
+        }))
     }
 }
 
@@ -242,7 +260,8 @@ impl Drop for VigiaPanico {
         // O IronRDP ainda usa o cadeado até desconectar: envenenado, derrubaria o servidor.
         self.grafico.clear_poison();
         warn!("a tarefa de vídeo entrou em pânico: desconectando o cliente");
-        let erro = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
+        let erro =
+            ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
         let remetente = self.remetente.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(remetente) = remetente.as_ref() {
             let _ = remetente.send(ServerEvent::Disconnect(erro));
@@ -276,7 +295,9 @@ impl Janela {
     }
 
     fn quadros(&self) -> u32 {
-        let Some(rtt) = self.rtt_minimo else { return EM_VOO };
+        let Some(rtt) = self.rtt_minimo else {
+            return EM_VOO;
+        };
         // Um quarto de folga para a variação, mais dois.
         let quadros = (rtt.as_secs_f32() * FPS_ALVO * 1.25).ceil() as u32 + 2;
         quadros.clamp(EM_VOO, EM_VOO_MAXIMO)
@@ -294,7 +315,13 @@ impl Janela {
     fn cabe(&self, em_voo: u32) -> bool {
         em_voo < EM_VOO
             || (em_voo < self.quadros()
-                && self.tamanhos.iter().rev().take(em_voo as usize).sum::<usize>() < BYTES_EM_VOO)
+                && self
+                    .tamanhos
+                    .iter()
+                    .rev()
+                    .take(em_voo as usize)
+                    .sum::<usize>()
+                    < BYTES_EM_VOO)
     }
 }
 
@@ -310,7 +337,12 @@ struct Estado {
 }
 
 impl Estado {
-    fn enfileirar(&mut self, mut quadro: Quadro, agora: Instant, pedir_idr: &crate::video::PedidoIdr) {
+    fn enfileirar(
+        &mut self,
+        mut quadro: Quadro,
+        agora: Instant,
+        pedir_idr: &crate::video::PedidoIdr,
+    ) {
         self.vencer(agora, pedir_idr);
         let unidade = AccessUnit::parse(&quadro.dados);
         self.parametros.update(&unidade);
@@ -337,7 +369,11 @@ impl Estado {
     /// Desiste da fila se o quadro da frente esperou demais.
     fn vencer(&mut self, agora: Instant, pedir_idr: &crate::video::PedidoIdr) {
         let vencida = self.fila.front().is_some_and(|(quadro, entrada)| {
-            let maxima = if quadro.idr { IDADE_MAXIMA_IDR } else { IDADE_MAXIMA };
+            let maxima = if quadro.idr {
+                IDADE_MAXIMA_IDR
+            } else {
+                IDADE_MAXIMA
+            };
             agora.saturating_duration_since(*entrada) > maxima
         });
         if vencida {
@@ -356,7 +392,10 @@ impl Estado {
 impl Envio {
     async fn transmitir(self, mut fluxo: FluxoVideo) {
         // Declarado antes de tudo: roda depois que um cadeado preso já foi solto.
-        let _vigia = VigiaPanico { remetente: Arc::clone(&self.remetente), grafico: Arc::clone(&self.grafico) };
+        let _vigia = VigiaPanico {
+            remetente: Arc::clone(&self.remetente),
+            grafico: Arc::clone(&self.grafico),
+        };
         let inicio = Instant::now();
         let mut estado = Estado {
             fila: VecDeque::new(),
@@ -401,7 +440,9 @@ impl Envio {
         if let Some(silencio) = estado.medidor.parada(agora) {
             warn!(segundos = silencio.as_secs(), "sem quadros da fonte");
         }
-        let Some(resumo) = estado.medidor.resumir(agora, estado.descartados) else { return };
+        let Some(resumo) = estado.medidor.resumir(agora, estado.descartados) else {
+            return;
+        };
         let (rtt, em_voo) = {
             let mut servidor = self.grafico.lock().unwrap();
             let rtt = servidor.qoe_snapshot().filter(|q| q.total_rtt_samples > 0);
@@ -455,12 +496,16 @@ impl Envio {
                 return false;
             }
             if let Some(rtt) = servidor.qoe_snapshot().filter(|q| q.total_rtt_samples > 0) {
-                estado.janela.observar(Duration::from_secs_f32(rtt.min_rtt_ms / 1000.0));
+                estado
+                    .janela
+                    .observar(Duration::from_secs_f32(rtt.min_rtt_ms / 1000.0));
             }
             servidor.set_max_frames_in_flight(estado.janela.quadros());
             estado.vencer(Instant::now(), &fluxo.idr);
             while let Some((quadro, _)) = estado.fila.front() {
-                if servidor.should_backpressure() || !estado.janela.cabe(servidor.frames_in_flight()) {
+                if servidor.should_backpressure()
+                    || !estado.janela.cabe(servidor.frames_in_flight())
+                {
                     break;
                 }
                 let (largura, altura) = (quadro.largura, quadro.altura);
@@ -502,8 +547,14 @@ impl Envio {
         let (Some(canal), false) = (canal, mensagens.is_empty()) else {
             return true;
         };
-        match ironrdp_dvc::encode_dvc_messages(canal, mensagens, ironrdp_svc::ChannelFlags::SHOW_PROTOCOL) {
-            Ok(messages) => self.enviar(ServerEvent::Egfx(EgfxServerMessage::SendMessages { messages })),
+        match ironrdp_dvc::encode_dvc_messages(
+            canal,
+            mensagens,
+            ironrdp_svc::ChannelFlags::SHOW_PROTOCOL,
+        ) {
+            Ok(messages) => self.enviar(ServerEvent::Egfx(EgfxServerMessage::SendMessages {
+                messages,
+            })),
             Err(erro) => {
                 warn!(%erro, "falha ao codificar mensagens gráficas");
                 false
@@ -512,13 +563,18 @@ impl Envio {
     }
 
     fn enviar(&self, evento: ServerEvent) -> bool {
-        self.remetente.lock().unwrap().as_ref().is_some_and(|r| r.send(evento).is_ok())
+        self.remetente
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|r| r.send(evento).is_ok())
     }
 
     fn desconectar(&self, motivo: &str) {
         // `Disconnect` é ignorado sem cliente; `Quit` pararia o servidor.
         info!(motivo, "desconectando o cliente");
-        let erro = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
+        let erro =
+            ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect);
         self.enviar(ServerEvent::Disconnect(erro));
     }
 }
@@ -529,7 +585,12 @@ mod testes {
 
     /// O que a sessão faz, em tempo simulado: fonte a 60 fps, um enlace com
     /// `ida_e_volta` e `banda` (bytes/s) e um cliente que confirma na hora.
-    fn simular(ida_e_volta: Duration, banda: Option<u64>, quadro: usize, adaptar: bool) -> Simulacao {
+    fn simular(
+        ida_e_volta: Duration,
+        banda: Option<u64>,
+        quadro: usize,
+        adaptar: bool,
+    ) -> Simulacao {
         let inicio = Instant::now();
         let ms = Duration::from_millis(1);
         let mut estado = Estado {
@@ -561,12 +622,25 @@ mod testes {
             if passo * 60 / 1000 != (passo + 1) * 60 / 1000 {
                 let idr = pedido.tomar();
                 saida.idrs += u32::from(idr);
-                estado.enfileirar(Quadro { dados: vec![0; quadro], idr, largura: 1, altura: 1 }, agora, &pedido);
+                estado.enfileirar(
+                    Quadro {
+                        dados: vec![0; quadro],
+                        idr,
+                        largura: 1,
+                        altura: 1,
+                    },
+                    agora,
+                    &pedido,
+                );
             }
             estado.vencer(agora, &pedido);
             while estado.janela.cabe(em_voo.len() as u32) {
-                let Some((q, entrada)) = estado.fila.pop_front() else { break };
-                let transmissao = banda.map_or(Duration::ZERO, |b| Duration::from_secs_f64(q.dados.len() as f64 / b as f64));
+                let Some((q, entrada)) = estado.fila.pop_front() else {
+                    break;
+                };
+                let transmissao = banda.map_or(Duration::ZERO, |b| {
+                    Duration::from_secs_f64(q.dados.len() as f64 / b as f64)
+                });
                 enlace_livre = enlace_livre.max(agora) + transmissao;
                 em_voo.push_back((enlace_livre + ida_e_volta, agora));
                 estado.janela.enviado(q.dados.len());
@@ -602,7 +676,10 @@ mod testes {
             assert_eq!((adaptada.idrs, adaptada.descartados), (1, 0), "rtt {rtt}");
             if rtt > 100 {
                 // O problema: 6 quadros por ida e volta, com descarte e IDR em ciclo.
-                assert!(fixa.fps < 6000.0 / rtt as f64 + 1.0 && fixa.idrs > 10, "rtt {rtt}: {fixa:?}");
+                assert!(
+                    fixa.fps < 6000.0 / rtt as f64 + 1.0 && fixa.idrs > 10,
+                    "rtt {rtt}: {fixa:?}"
+                );
             }
         }
         assert_eq!(simular(ms(5), None, 20_000, true).janela, EM_VOO);
@@ -644,7 +721,12 @@ mod testes {
             descartados: 0,
             medidor: Medidor::novo(t),
         };
-        let quadro = |idr| Quadro { dados: Vec::new(), idr, largura: 1, altura: 1 };
+        let quadro = |idr| Quadro {
+            dados: Vec::new(),
+            idr,
+            largura: 1,
+            altura: 1,
+        };
         estado.enfileirar(quadro(true), t, &pedido);
         estado.vencer(t + ms(1900), &pedido);
         assert_eq!(estado.fila.len(), 1, "um IDR espera mais");
@@ -659,8 +741,9 @@ mod testes {
 
     #[tokio::test]
     async fn panico_no_envio_desconecta_o_cliente() {
-        let grafico: GfxServerHandle =
-            Arc::new(Mutex::new(ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao))));
+        let grafico: GfxServerHandle = Arc::new(Mutex::new(
+            ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao)),
+        ));
         // Cadeado envenenado: o primeiro `unwrap` da tarefa entra em pânico.
         let alvo = Arc::clone(&grafico);
         let _ = std::thread::spawn(move || {
@@ -676,9 +759,19 @@ mod testes {
             suprimido: Arc::default(),
         };
         let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
-        let fluxo = FluxoVideo { quadros: recepcao, idr: Default::default() };
-        assert!(tokio::spawn(envio.transmitir(fluxo)).await.is_err_and(|e| e.is_panic()));
-        assert!(matches!(recebidos.try_recv(), Ok(ServerEvent::Disconnect(_))));
+        let fluxo = FluxoVideo {
+            quadros: recepcao,
+            idr: Default::default(),
+        };
+        assert!(
+            tokio::spawn(envio.transmitir(fluxo))
+                .await
+                .is_err_and(|e| e.is_panic())
+        );
+        assert!(matches!(
+            recebidos.try_recv(),
+            Ok(ServerEvent::Disconnect(_))
+        ));
         assert!(!grafico.is_poisoned());
     }
 
@@ -692,10 +785,28 @@ mod testes {
         m.fila_maxima = 4;
         assert_eq!(m.resumir(t + Duration::from_secs(29), 3), None);
         let r = m.resumir(t + RESUMO, 3).unwrap();
-        assert_eq!(r, Resumo { fps: 20.0, kbps: 160.0, idrs: 2, fila_maxima: 4, descartados: 3 });
+        assert_eq!(
+            r,
+            Resumo {
+                fps: 20.0,
+                kbps: 160.0,
+                idrs: 2,
+                fila_maxima: 4,
+                descartados: 3
+            }
+        );
         // O intervalo seguinte começa zerado; os descartes são a diferença.
         let r = m.resumir(t + RESUMO * 2, 5).unwrap();
-        assert_eq!(r, Resumo { fps: 0.0, kbps: 0.0, idrs: 0, fila_maxima: 0, descartados: 2 });
+        assert_eq!(
+            r,
+            Resumo {
+                fps: 0.0,
+                kbps: 0.0,
+                idrs: 0,
+                fila_maxima: 0,
+                descartados: 2
+            }
+        );
     }
 
     #[test]

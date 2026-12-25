@@ -35,11 +35,17 @@ pub struct Fonte {
 
 impl Fonte {
     pub fn ouvir(endereco: SocketAddr) -> io::Result<Self> {
-        let socket = if endereco.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+        let socket = if endereco.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
         // Religar logo depois de reiniciar o serviço.
         socket.set_reuseaddr(true)?;
         socket.bind(endereco)?;
-        Ok(Self { ouvinte: socket.listen(1024)? })
+        Ok(Self {
+            ouvinte: socket.listen(1024)?,
+        })
     }
 
     pub fn endereco(&self) -> io::Result<SocketAddr> {
@@ -54,7 +60,10 @@ fn ajustar(fluxo: &TcpStream) {
         warn!(%erro, "não foi possível ligar TCP_NODELAY");
     }
     let socket = SockRef::from(fluxo);
-    let sondas = TcpKeepalive::new().with_time(OCIOSO).with_interval(ENTRE_SONDAS).with_retries(SONDAS);
+    let sondas = TcpKeepalive::new()
+        .with_time(OCIOSO)
+        .with_interval(ENTRE_SONDAS)
+        .with_retries(SONDAS);
     if let Err(erro) = socket.set_tcp_keepalive(&sondas) {
         warn!(%erro, "não foi possível ligar o keepalive");
     }
@@ -79,7 +88,11 @@ impl ConnectionSource for Fonte {
         };
         ajustar(&fluxo);
         let local = fluxo.local_addr();
-        let mut chegada = IncomingConnection::new(ComPrazo::novo(fluxo, PRAZO_ESCRITA), TransportTls::Managed, Some(par));
+        let mut chegada = IncomingConnection::new(
+            ComPrazo::novo(fluxo, PRAZO_ESCRITA),
+            TransportTls::Managed,
+            Some(par),
+        );
         if let Ok(local) = local {
             chegada = chegada.with_local_addr(local);
         }
@@ -98,7 +111,12 @@ pub struct ComPrazo<S> {
 
 impl<S> ComPrazo<S> {
     pub fn novo(interno: S, prazo: Duration) -> Self {
-        Self { interno, prazo, espera: None, vencido: false }
+        Self {
+            interno,
+            prazo,
+            espera: None,
+            vencido: false,
+        }
     }
 
     fn erro() -> io::Error {
@@ -107,13 +125,21 @@ impl<S> ComPrazo<S> {
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for ComPrazo<S> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         Pin::new(&mut self.interno).poll_read(cx, buf)
     }
 }
 
 impl<S: AsyncWrite + Unpin> AsyncWrite for ComPrazo<S> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, dados: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        dados: &[u8],
+    ) -> Poll<io::Result<usize>> {
         if self.vencido {
             return Poll::Ready(Err(Self::erro()));
         }
@@ -122,12 +148,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ComPrazo<S> {
             return Poll::Ready(resultado);
         }
         let prazo = self.prazo;
-        let espera = self.espera.get_or_insert_with(|| Box::pin(tokio::time::sleep(prazo)));
+        let espera = self
+            .espera
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(prazo)));
         if espera.as_mut().poll(cx).is_pending() {
             return Poll::Pending;
         }
         self.vencido = true;
-        warn!(segundos = prazo.as_secs(), "o cliente parou de receber; encerrando a conexão");
+        warn!(
+            segundos = prazo.as_secs(),
+            "o cliente parou de receber; encerrando a conexão"
+        );
         Poll::Ready(Err(Self::erro()))
     }
 

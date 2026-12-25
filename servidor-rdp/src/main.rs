@@ -50,7 +50,9 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt()
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rustls=error".into()))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rustls=error".into()),
+        )
         .init();
     info!(versao = env!("CARGO_PKG_VERSION"), "servidor-rdp iniciando");
 
@@ -59,11 +61,21 @@ async fn main() -> anyhow::Result<()> {
 
     let dimensoes = Dimensoes::nova(1920, 1080);
     let fonte: Arc<dyn FonteVideo> = match &config.memsink {
-        Some(caminho) => Arc::new(Memsink::novo(caminho).ligando_streamer(config.need_ustreamer.clone())),
+        Some(caminho) => {
+            Arc::new(Memsink::novo(caminho).ligando_streamer(config.need_ustreamer.clone()))
+        }
         None => Arc::new(Arquivo::novo(&config.video, 1920, 1080, config.fps)),
     };
     let (grafico, tela) = sessao::criar_video(fonte, dimensoes.clone(), config.ocultar_ponteiro);
-    let kvmd = Kvmd::novo(config.kvmd_socket.clone(), dimensoes, OpcoesEntrada { rolagem: config.rolagem, bitrate: config.bitrate, teclado: config.teclado });
+    let kvmd = Kvmd::novo(
+        config.kvmd_socket.clone(),
+        dimensoes,
+        OpcoesEntrada {
+            rolagem: config.rolagem,
+            bitrate: config.bitrate,
+            teclado: config.teclado,
+        },
+    );
     let nla = matches!(config.modo, Modo::Nla { .. });
     let login = login::criar(kvmd.clone(), config.modo.clone());
 
@@ -75,7 +87,8 @@ async fn main() -> anyhow::Result<()> {
     } else {
         construtor.with_tls(aceitador)
     };
-    let som = (!config.audio.is_empty()).then(|| Box::new(audio::Audio::novo(config.audio.clone())) as _);
+    let som =
+        (!config.audio.is_empty()).then(|| Box::new(audio::Audio::novo(config.audio.clone())) as _);
     let mut servidor = construtor
         .with_input_handler(kvmd.entrada())
         .with_display_handler(tela)
@@ -90,10 +103,15 @@ async fn main() -> anyhow::Result<()> {
         .with_negotiation_timeout(Duration::from_secs(45))
         .build();
     if let (true, Some(senha)) = (nla, config.senha) {
-        servidor.set_credentials(Some(Credentials { username: config.usuario, password: senha, domain: None }));
+        servidor.set_credentials(Some(Credentials {
+            username: config.usuario,
+            password: senha,
+            domain: None,
+        }));
     }
 
-    let mut fonte = rede::Fonte::ouvir(config.escutar).with_context(|| format!("ouvindo em {}", config.escutar))?;
+    let mut fonte = rede::Fonte::ouvir(config.escutar)
+        .with_context(|| format!("ouvindo em {}", config.escutar))?;
     info!(endereco = %config.escutar, modo = if nla { "nla" } else { "tls" }, "aguardando clientes");
     let mut terminar = signal(SignalKind::terminate())?;
     tokio::select! {

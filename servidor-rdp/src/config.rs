@@ -52,19 +52,29 @@ impl Config {
     pub fn ler(args: &[String], senha_ambiente: Option<String>) -> anyhow::Result<Self> {
         let mut pares = Vec::new();
         for par in args.chunks(2) {
-            let [nome, valor] = par else { bail!("falta o valor de {}\n{AJUDA}", par[0]) };
-            let chave = nome.strip_prefix("--").with_context(|| format!("opção inválida: {nome}\n{AJUDA}"))?;
+            let [nome, valor] = par else {
+                bail!("falta o valor de {}\n{AJUDA}", par[0])
+            };
+            let chave = nome
+                .strip_prefix("--")
+                .with_context(|| format!("opção inválida: {nome}\n{AJUDA}"))?;
             pares.push((chave.to_owned(), valor.clone()));
         }
         if let Some((_, caminho)) = pares.iter().find(|(c, _)| c == "config") {
-            let texto = std::fs::read_to_string(caminho).with_context(|| format!("lendo {caminho}"))?;
+            let texto =
+                std::fs::read_to_string(caminho).with_context(|| format!("lendo {caminho}"))?;
             let mut do_arquivo = interpretar_arquivo(&texto)?;
             do_arquivo.extend(pares.drain(..).filter(|(c, _)| c != "config"));
             pares = do_arquivo;
         }
 
-        let (mut escutar, mut modo, mut usuario) = ("127.0.0.1:3389".to_owned(), "nla".to_owned(), "comet".to_owned());
-        let (mut senha_arquivo, mut kvmd_socket, mut kvmd_usuario, mut kvmd_senha) = (None, None, None, None);
+        let (mut escutar, mut modo, mut usuario) = (
+            "127.0.0.1:3389".to_owned(),
+            "nla".to_owned(),
+            "comet".to_owned(),
+        );
+        let (mut senha_arquivo, mut kvmd_socket, mut kvmd_usuario, mut kvmd_senha) =
+            (None, None, None, None);
         let (mut memsink, mut video) = (None, PathBuf::from("amostras/teste.h264"));
         let (mut fps, mut certificado, mut audio) = (60, PathBuf::from("certificado"), Vec::new());
         let (mut ocultar_ponteiro, mut rolagem) = (true, 4);
@@ -113,7 +123,10 @@ impl Config {
         };
         let modo = match modo.as_str() {
             "nla" => {
-                ensure!(senha.is_some(), "o modo nla exige senha (senha-arquivo ou RDP_SENHA)");
+                ensure!(
+                    senha.is_some(),
+                    "o modo nla exige senha (senha-arquivo ou RDP_SENHA)"
+                );
                 let credencial_kvmd = match (kvmd_usuario, kvmd_senha) {
                     (Some(u), Some(s)) => Some((u, ler_segredo(&s)?)),
                     (None, None) => None,
@@ -128,7 +141,9 @@ impl Config {
             "tls" => {
                 // Sem kvmd não há quem valide: exige senha própria.
                 let senha_propria = if kvmd_socket.is_none() {
-                    let senha = senha.clone().context("sem kvmd-socket, o modo tls exige senha")?;
+                    let senha = senha
+                        .clone()
+                        .context("sem kvmd-socket, o modo tls exige senha")?;
                     Some((usuario.clone(), senha))
                 } else {
                     None
@@ -171,7 +186,9 @@ fn interpretar_arquivo(texto: &str) -> anyhow::Result<Vec<(String, String)>> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
-            let (c, v) = l.split_once('=').with_context(|| format!("linha inválida: {l}"))?;
+            let (c, v) = l
+                .split_once('=')
+                .with_context(|| format!("linha inválida: {l}"))?;
             Ok((c.trim().to_owned(), v.trim().to_owned()))
         })
         .collect()
@@ -194,7 +211,12 @@ mod testes {
     #[test]
     fn tls_com_kvmd_nao_guarda_senha() {
         let c = Config::ler(&args(&["--modo", "tls", "--kvmd-socket", "/s"]), None).unwrap();
-        assert!(matches!(c.modo, Modo::Tls { senha_propria: None }));
+        assert!(matches!(
+            c.modo,
+            Modo::Tls {
+                senha_propria: None
+            }
+        ));
     }
 
     #[test]

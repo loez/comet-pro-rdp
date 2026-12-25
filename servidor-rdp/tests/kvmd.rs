@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, FormatDataResponse};
 use ironrdp_server::{
-    ConnectionInfo, CredentialDecision, Credentials, KeyboardEvent, MouseButton, MouseEvent, RdpServerInputHandler,
-    ServerEvent,
+    ConnectionInfo, CredentialDecision, Credentials, KeyboardEvent, MouseButton, MouseEvent,
+    RdpServerInputHandler, ServerEvent,
 };
 use serde_json::{Value, json};
 use servidor_rdp::comum::Dimensoes;
@@ -28,7 +28,11 @@ impl Falso {
     async fn iniciar() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         // Curto: o caminho de um socket no macOS tem limite de 104 bytes.
-        let nome = format!("k{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let nome = format!(
+            "k{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        );
         let pasta = std::env::temp_dir().join(nome);
         std::fs::create_dir_all(&pasta).unwrap();
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kvmd_falso.py");
@@ -41,7 +45,10 @@ impl Falso {
         let falso = Self { processo, pasta };
         let inicio = Instant::now();
         while UnixStream::connect(falso.socket()).await.is_err() {
-            assert!(inicio.elapsed() < Duration::from_secs(10), "o kvmd falso não subiu");
+            assert!(
+                inicio.elapsed() < Duration::from_secs(10),
+                "o kvmd falso não subiu"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         falso
@@ -55,17 +62,27 @@ impl Falso {
         Kvmd::novo(
             Some(self.socket()),
             Dimensoes::nova(1920, 1080),
-            OpcoesEntrada { rolagem: 4, bitrate: 0, teclado: Default::default() },
+            OpcoesEntrada {
+                rolagem: 4,
+                bitrate: 0,
+                teclado: Default::default(),
+            },
         )
     }
 
     fn registro(&self) -> Vec<Value> {
         let texto = std::fs::read_to_string(self.pasta.join("r")).unwrap_or_default();
-        texto.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        texto
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
     }
 
     fn de_tipo(&self, tipo: &str) -> Vec<Value> {
-        self.registro().into_iter().filter(|v| v["tipo"] == tipo).collect()
+        self.registro()
+            .into_iter()
+            .filter(|v| v["tipo"] == tipo)
+            .collect()
     }
 
     fn binarias(&self) -> Vec<String> {
@@ -174,7 +191,11 @@ async fn respostas_do_login() {
     let sem_kvmd = Kvmd::novo(
         Some(falso.pasta.join("nada")),
         Dimensoes::nova(800, 600),
-        OpcoesEntrada { rolagem: 4, bitrate: 0, teclado: Default::default() },
+        OpcoesEntrada {
+            rolagem: 4,
+            bitrate: 0,
+            teclado: Default::default(),
+        },
     );
     assert!(sem_kvmd.entrar("admin", "certa", ip()).await.is_err());
 }
@@ -203,9 +224,13 @@ async fn entrada_ponta_a_ponta_e_saida_solta_tudo() {
         button: MouseButton::Left,
         pressed: true,
     });
-    kvmd.entrada().mouse(MouseEvent::VerticalScroll { value: 120 });
+    kvmd.entrada()
+        .mouse(MouseEvent::VerticalScroll { value: 120 });
     falso.esperar("bin", 4).await;
-    assert_eq!(falso.binarias(), ["0181001e", "037fff7fff", "02810110", "05000004"]);
+    assert_eq!(
+        falso.binarias(),
+        ["0181001e", "037fff7fff", "02810110", "05000004"]
+    );
 
     kvmd.sair().await;
     falso.esperar("logout", 1).await;
@@ -264,7 +289,10 @@ async fn digitacao_e_cancelada_ao_sair() {
     kvmd.digitar("linha 1\r\nação").await.unwrap();
     let print = &falso.de_tipo("print")[0];
     assert_eq!(print["texto"], "linha 1\nação");
-    assert_eq!(print["consulta"], json!({"keymap": "pt-br", "limit": "0", "slow": "true"}));
+    assert_eq!(
+        print["consulta"],
+        json!({"keymap": "pt-br", "limit": "0", "slow": "true"})
+    );
 
     let outro = kvmd.clone();
     let tarefa = tokio::spawn(async move { outro.digitar("demorado").await });
@@ -277,11 +305,19 @@ async fn digitacao_e_cancelada_ao_sair() {
 #[tokio::test]
 async fn modo_tls_valida_no_kvmd_limita_e_sai() {
     let falso = Falso::iniciar().await;
-    let mut login = login::criar(falso.kvmd(), Modo::Tls { senha_propria: None });
+    let mut login = login::criar(
+        falso.kvmd(),
+        Modo::Tls {
+            senha_propria: None,
+        },
+    );
     let validador = login.validador.take().unwrap();
 
     assert!(login.conexoes.on_accept(par()));
-    let decisao = validador.validate(&credenciais(".\\admin", "certa")).await.unwrap();
+    let decisao = validador
+        .validate(&credenciais(".\\admin", "certa"))
+        .await
+        .unwrap();
     assert_eq!(decisao, CredentialDecision::Accept);
     login.conexoes.on_disconnected(par(), Duration::ZERO, None);
     falso.esperar("logout", 1).await;
@@ -294,7 +330,10 @@ async fn modo_tls_valida_no_kvmd_limita_e_sai() {
 
     for _ in 0..5 {
         assert!(login.conexoes.on_accept(par()));
-        let decisao = validador.validate(&credenciais("admin", "errada")).await.unwrap();
+        let decisao = validador
+            .validate(&credenciais("admin", "errada"))
+            .await
+            .unwrap();
         assert_eq!(decisao, CredentialDecision::Reject);
         login.conexoes.on_disconnected(par(), Duration::ZERO, None);
     }
@@ -344,7 +383,10 @@ async fn texto_copiado_e_digitado_no_atalho_e_queda_desconecta() {
     kvmd.entrar("admin", "certa", ip()).await.unwrap();
 
     area.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
-    assert!(matches!(eventos.recv().await, Some(ServerEvent::Clipboard(_))));
+    assert!(matches!(
+        eventos.recv().await,
+        Some(ServerEvent::Clipboard(_))
+    ));
     area.on_format_data_response(FormatDataResponse::new_unicode_string("senha do alvo"));
     assert!(!format!("{area:?}").contains("senha do alvo"));
 
@@ -354,7 +396,10 @@ async fn texto_copiado_e_digitado_no_atalho_e_queda_desconecta() {
     let print = falso.esperar("print", 1).await;
     assert_eq!(print[0]["texto"], "senha do alvo");
     // Os modificadores foram soltos antes.
-    assert_eq!(falso.binarias(), ["0181001d", "01810038", "0180001d", "01800038"]);
+    assert_eq!(
+        falso.binarias(),
+        ["0181001d", "01810038", "0180001d", "01800038"]
+    );
 
     falso.controle("/_/derrubar").await;
     let evento = tokio::time::timeout(Duration::from_secs(10), eventos.recv())

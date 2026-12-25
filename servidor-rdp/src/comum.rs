@@ -13,7 +13,10 @@ impl Dimensoes {
     }
 
     pub fn definir(&self, largura: u16, altura: u16) {
-        self.0.store(u32::from(largura) << 16 | u32::from(altura), Ordering::Relaxed);
+        self.0.store(
+            u32::from(largura) << 16 | u32::from(altura),
+            Ordering::Relaxed,
+        );
     }
 
     /// (largura, altura)

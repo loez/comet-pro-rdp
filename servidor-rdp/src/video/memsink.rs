@@ -69,7 +69,11 @@ pub struct Memsink {
 
 impl Memsink {
     pub fn novo(caminho: &Path) -> Self {
-        Self { caminho: caminho.to_owned(), parametros: Arc::default(), sinal: None }
+        Self {
+            caminho: caminho.to_owned(),
+            parametros: Arc::default(),
+            sinal: None,
+        }
     }
 
     /// Enquanto houver sessão, grava `1` neste arquivo (`/tmp/need_ustreamer`).
@@ -111,7 +115,10 @@ impl FonteVideo for Memsink {
             .name("memsink".into())
             .spawn(move || leitor.executar())
             .context("criando a thread do memsink")?;
-        Ok(FluxoVideo { quadros: recepcao, idr })
+        Ok(FluxoVideo {
+            quadros: recepcao,
+            idr,
+        })
     }
 }
 
@@ -145,7 +152,10 @@ fn manter_streamer(sinal: PathBuf, envio: mpsc::WeakSender<Quadro>) {
 
 /// Segundos em `CLOCK_MONOTONIC`, o relógio do `ustreamer`.
 pub fn agora_monotonico() -> f64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: `ts` é válido para escrita; o relógio existe em Linux e macOS.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
@@ -200,11 +210,17 @@ impl Sink {
         let dados = arquivo.metadata()?;
         let tamanho = usize::try_from(dados.len()).unwrap_or(0);
         if !dados.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "o sink não é um arquivo"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "o sink não é um arquivo",
+            ));
         }
         if tamanho <= CABECALHO {
             // O produtor criou o arquivo mas ainda não o dimensionou.
-            return Err(io::Error::new(io::ErrorKind::NotFound, "sink ainda sem tamanho"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "sink ainda sem tamanho",
+            ));
         }
         // SAFETY: descritor válido e `tamanho` igual ao do arquivo.
         let mapa = unsafe {
@@ -458,7 +474,12 @@ struct Filtro {
 
 impl Filtro {
     fn novo(parametros: Arc<Mutex<Option<Parametros>>>) -> Self {
-        Self { parametros, referencia: None, formato_recusado: None, sem_parametros_avisado: false }
+        Self {
+            parametros,
+            referencia: None,
+            formato_recusado: None,
+            sem_parametros_avisado: false,
+        }
     }
 
     fn esperando_idr(&self) -> bool {
@@ -473,9 +494,14 @@ impl Filtro {
         if meta.formato != FORMATO_H264 {
             if self.formato_recusado != Some(meta.formato) {
                 if meta.formato == FORMATO_HEVC {
-                    warn!("o ustreamer está em H.265 (a interface Web pode ter trocado); o RDP precisa de H.264");
+                    warn!(
+                        "o ustreamer está em H.265 (a interface Web pode ter trocado); o RDP precisa de H.264"
+                    );
                 } else {
-                    warn!(formato = format!("{:#010x}", meta.formato), "formato de vídeo desconhecido");
+                    warn!(
+                        formato = format!("{:#010x}", meta.formato),
+                        "formato de vídeo desconhecido"
+                    );
                 }
                 self.formato_recusado = Some(meta.formato);
             }
@@ -484,7 +510,9 @@ impl Filtro {
         }
         self.formato_recusado = None;
 
-        let (Ok(largura @ 1..), Ok(altura @ 1..)) = (u16::try_from(meta.largura), u16::try_from(meta.altura)) else {
+        let (Ok(largura @ 1..), Ok(altura @ 1..)) =
+            (u16::try_from(meta.largura), u16::try_from(meta.altura))
+        else {
             self.buraco();
             return None;
         };
@@ -493,7 +521,11 @@ impl Filtro {
         let unidade = Unidade::analisar(dados);
         let mut parametros = self.parametros.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(sps), Some(pps)) = (unidade.sps, unidade.pps) {
-            *parametros = Some(Parametros { sps: sps.to_vec(), pps: pps.to_vec(), dimensoes });
+            *parametros = Some(Parametros {
+                sps: sps.to_vec(),
+                pps: pps.to_vec(),
+                dimensoes,
+            });
         }
         // Pacote sem imagem (só cabeçalhos): nada muda no decodificador.
         let fatia = unidade.fatia?;
@@ -512,7 +544,9 @@ impl Filtro {
                 }
                 _ => {
                     if !self.sem_parametros_avisado {
-                        warn!("IDR sem SPS/PPS conhecidos; aguardando um que os traga (ou reiniciar o ustreamer)");
+                        warn!(
+                            "IDR sem SPS/PPS conhecidos; aguardando um que os traga (ou reiniciar o ustreamer)"
+                        );
                         self.sem_parametros_avisado = true;
                     }
                     self.referencia = None;
@@ -523,7 +557,11 @@ impl Filtro {
             let anterior = self.referencia?;
             let maximo = 1u32 << anterior.bits;
             let esperado = (anterior.frame_num + 1) % maximo;
-            let ciclo = if meta.gop > 0 { maximo.min(meta.gop) } else { maximo };
+            let ciclo = if meta.gop > 0 {
+                maximo.min(meta.gop)
+            } else {
+                maximo
+            };
             // Metade do tempo de um ciclo a 60 qps, nunca menos de 100 ms.
             let limite = (f64::from(ciclo) / 120.0).max(0.1);
             if anterior.dimensoes != dimensoes
@@ -542,7 +580,12 @@ impl Filtro {
             Some(anterior) if !fatia.referencia => anterior.frame_num,
             _ => frame_num,
         };
-        self.referencia = Some(Referencia { frame_num, bits, captura: meta.captura, dimensoes });
+        self.referencia = Some(Referencia {
+            frame_num,
+            bits,
+            captura: meta.captura,
+            dimensoes,
+        });
         Some(Quadro {
             dados: saida.unwrap_or_else(|| dados.to_vec()),
             idr: fatia.idr,
@@ -569,15 +612,25 @@ struct Unidade<'a> {
 
 impl<'a> Unidade<'a> {
     fn analisar(dados: &'a [u8]) -> Self {
-        let mut unidade = Unidade { sps: None, pps: None, fatia: None };
+        let mut unidade = Unidade {
+            sps: None,
+            pps: None,
+            fatia: None,
+        };
         for nal in Nals::novo(dados) {
-            let Some(&cabecalho) = nal.first() else { continue };
+            let Some(&cabecalho) = nal.first() else {
+                continue;
+            };
             match cabecalho & 0x1f {
                 7 => unidade.sps = Some(nal),
                 8 => unidade.pps = Some(nal),
                 tipo @ (1 | 5) => {
                     let referencia = cabecalho & 0x60 != 0;
-                    unidade.fatia = Some(Fatia { nal, idr: tipo == 5, referencia });
+                    unidade.fatia = Some(Fatia {
+                        nal,
+                        idr: tipo == 5,
+                        referencia,
+                    });
                     // SPS e PPS vêm antes; não é preciso percorrer o resto.
                     break;
                 }
@@ -595,7 +648,9 @@ struct Nals<'a> {
 
 impl<'a> Nals<'a> {
     fn novo(dados: &'a [u8]) -> Self {
-        Self { resto: inicio_de_nal(dados).map_or(&[], |i| &dados[i + 3..]) }
+        Self {
+            resto: inicio_de_nal(dados).map_or(&[], |i| &dados[i + 3..]),
+        }
     }
 }
 
@@ -626,7 +681,8 @@ impl<'a> Iterator for Nals<'a> {
 
 /// Acrescenta SPS e PPS a um IDR, depois do delimitador de acesso se houver.
 fn inserir_parametros(dados: &[u8], sps: &[u8], pps: &[u8]) -> Vec<u8> {
-    let tem_aud = inicio_de_nal(dados).is_some_and(|i| dados.get(i + 3).is_some_and(|b| b & 0x1f == 9));
+    let tem_aud =
+        inicio_de_nal(dados).is_some_and(|i| dados.get(i + 3).is_some_and(|b| b & 0x1f == 9));
     // AUD: código de início, cabeçalho e um byte de conteúdo.
     let corte = if tem_aud {
         let apos = inicio_de_nal(dados).unwrap_or(0) + 3;
@@ -654,7 +710,12 @@ struct Bits<'a> {
 
 impl<'a> Bits<'a> {
     fn novo(carga: &'a [u8]) -> Self {
-        Self { bytes: carga.iter(), zeros: 0, atual: 0, restam: 0 }
+        Self {
+            bytes: carga.iter(),
+            zeros: 0,
+            atual: 0,
+            restam: 0,
+        }
     }
 
     fn bit(&mut self) -> Option<u32> {
@@ -702,7 +763,10 @@ fn bits_de_frame_num(sps: &[u8]) -> Option<u32> {
     let perfil = bits.ler(8)?;
     bits.ler(16)?; // restrições e nível
     bits.ue()?; // seq_parameter_set_id
-    if matches!(perfil, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+    if matches!(
+        perfil,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
         let croma = bits.ue()?;
         if croma == 3 && bits.bit()? == 1 {
             return None;
@@ -763,7 +827,13 @@ mod testes {
     }
 
     fn meta(captura: f64) -> Meta {
-        Meta { largura: 1920, altura: 1080, formato: FORMATO_H264, gop: 30, captura }
+        Meta {
+            largura: 1920,
+            altura: 1080,
+            formato: FORMATO_H264,
+            gop: 30,
+            captura,
+        }
     }
 
     fn filtro() -> Filtro {
@@ -813,7 +883,10 @@ mod testes {
         assert!(f.aceitar(&meta(0.01), &p(1)).is_some());
         assert!(f.aceitar(&meta(0.02), &p(3)).is_none(), "salto");
         assert!(f.esperando_idr());
-        assert!(f.aceitar(&meta(0.03), &p(4)).is_none(), "P depois do buraco");
+        assert!(
+            f.aceitar(&meta(0.03), &p(4)).is_none(),
+            "P depois do buraco"
+        );
         assert!(f.aceitar(&meta(0.04), &idr()).is_some());
     }
 
@@ -822,7 +895,10 @@ mod testes {
         let mut f = filtro();
         f.aceitar(&meta(0.0), &idr()).unwrap();
         for i in 1..40u8 {
-            assert!(f.aceitar(&meta(f64::from(i) / 60.0), &p(i % 16)).is_some(), "quadro {i}");
+            assert!(
+                f.aceitar(&meta(f64::from(i) / 60.0), &p(i % 16)).is_some(),
+                "quadro {i}"
+            );
         }
     }
 
@@ -846,7 +922,11 @@ mod testes {
     fn mudanca_de_resolucao_exige_idr_com_parametros() {
         let mut f = filtro();
         f.aceitar(&meta(0.0), &idr()).unwrap();
-        let menor = Meta { largura: 1280, altura: 720, ..meta(0.01) };
+        let menor = Meta {
+            largura: 1280,
+            altura: 720,
+            ..meta(0.01)
+        };
         assert!(f.aceitar(&menor, &p(1)).is_none());
         // Os parâmetros guardados são de outra resolução: não servem.
         assert!(f.aceitar(&menor, &fatia(0x65, 0)).is_none());
@@ -857,7 +937,9 @@ mod testes {
     #[test]
     fn repoe_parametros_no_idr() {
         let cache = Arc::default();
-        Filtro::novo(Arc::clone(&cache)).aceitar(&meta(0.0), &idr()).unwrap();
+        Filtro::novo(Arc::clone(&cache))
+            .aceitar(&meta(0.0), &idr())
+            .unwrap();
         // Outra sessão: o IDR chega sem SPS/PPS.
         let mut com_aud = vec![0, 0, 0, 1, 9, 0xf0];
         com_aud.extend(fatia(0x65, 0));
@@ -870,7 +952,10 @@ mod testes {
     fn nao_entrega_hevc() {
         let mut f = filtro();
         f.aceitar(&meta(0.0), &idr()).unwrap();
-        let hevc = Meta { formato: FORMATO_HEVC, ..meta(0.01) };
+        let hevc = Meta {
+            formato: FORMATO_HEVC,
+            ..meta(0.01)
+        };
         assert!(f.aceitar(&hevc, &idr()).is_none());
         assert!(f.aceitar(&meta(0.02), &p(1)).is_none());
     }
