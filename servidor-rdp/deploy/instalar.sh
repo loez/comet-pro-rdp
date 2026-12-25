@@ -4,13 +4,14 @@ set -eu
 
 uso() {
     cat <<'FIM'
-uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2]
+uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2] [--sem-audio]
      instalar.sh --atualizar <ip-do-comet>
      instalar.sh --reverter <ip-do-comet>
   O último argumento é o layout do computador controlado (padrão us-intl).
   nla (padrão): senha própria do RDP, com 12 caracteres ou mais. A senha do
                 Comet fica gravada no aparelho, em arquivo que só o root lê.
   tls:          entra com o usuário e a senha do Comet; nada é gravado.
+  --sem-audio   instala sem repassar o áudio do computador controlado.
   --atualizar   troca só o programa e o script de partida de uma instalação;
                 configuração e senhas ficam como estão. Se a versão nova não
                 subir, a anterior volta.
@@ -29,6 +30,7 @@ erro() {
 
 atualizar=0
 reverter=0
+audio=
 host=
 modo=
 teclado=
@@ -40,6 +42,7 @@ for a in "$@"; do
             ;;
         --atualizar) atualizar=1 ;;
         --reverter) reverter=1 ;;
+        --sem-audio) audio=sem-audio ;;
         -*) erro "opção desconhecida: $a" ;;
         *)
             if [ -z "$host" ]; then
@@ -59,6 +62,9 @@ done
     exit 2
 }
 destino="root@$host"
+if [ -n "$audio" ] && [ "$atualizar$reverter" != 00 ]; then
+    erro "--sem-audio só vale numa instalação: --atualizar e --reverter mantêm a configuração"
+fi
 if [ "$reverter" = 1 ]; then
     [ "$atualizar" = 0 ] || erro "escolha --atualizar ou --reverter"
     [ -z "$modo" ] || erro "--reverter mantém a configuração: informe só o endereço"
@@ -130,7 +136,7 @@ fi
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'
 scp -O -r pacote "$destino:/tmp/rdp-pacote"
 resultado=0
-printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado" || resultado=$?
+printf '%s\n%s\n' "$senha_rdp" "$senha_kvmd" | ssh "$destino" "sh /tmp/rdp-pacote/remoto.sh $modo comet $teclado $audio" || resultado=$?
 ssh "$destino" 'rm -rf /tmp/rdp-pacote'
 [ "$resultado" = 0 ] || exit "$resultado"
 echo "pronto: conecte o cliente RDP em $host"

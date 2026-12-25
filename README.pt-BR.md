@@ -114,6 +114,7 @@ descritos abaixo.
    ```sh
    ./servidor-rdp/deploy/instalar.sh <ip-do-comet>              # NLA, teclado us-intl
    ./servidor-rdp/deploy/instalar.sh <ip-do-comet> nla abnt2    # NLA, teclado ABNT2
+   ./servidor-rdp/deploy/instalar.sh <ip-do-comet> --sem-audio # sem o áudio do computador controlado
    ./servidor-rdp/deploy/instalar.sh <ip-do-comet> tls          # modo TLS
    ```
 

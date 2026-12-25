@@ -114,6 +114,7 @@ Back up the device first. Arguments and password prompts are the same as below.
    ```sh
    ./servidor-rdp/deploy/instalar.sh <comet-ip>              # NLA, us-intl keyboard
    ./servidor-rdp/deploy/instalar.sh <comet-ip> nla abnt2    # NLA, ABNT2 keyboard
+   ./servidor-rdp/deploy/instalar.sh <comet-ip> --sem-audio    # no audio from the controlled computer
    ./servidor-rdp/deploy/instalar.sh <comet-ip> tls          # TLS mode
    ```
 

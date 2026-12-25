@@ -17,6 +17,7 @@ Pré-requisitos no Comet: firmware 1.10.3, SSH com a sua chave em
 ./deploy/instalar.sh <ip-do-comet>        # nla: senha própria do RDP
 ./deploy/instalar.sh <ip-do-comet> tls    # usuário e senha do Comet
 ./deploy/instalar.sh <ip-do-comet> nla abnt2   # controlado em ABNT2
+./deploy/instalar.sh <ip-do-comet> --sem-audio # sem o áudio do controlado
 ```
 
 | Modo | Usuário no cliente | Fica gravado no aparelho |

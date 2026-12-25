@@ -84,6 +84,7 @@ grep -q "não há instalação" "$T/erro" || falhou "sem aviso de que não há i
 for modo in nla tls; do
     bom "1-$modo"
     instalar "$modo" || falhou "instalação no modo $modo"
+    grep -q "^audio = arecord" "$RDP_CONF/config" || falhou "instalação sem a linha de áudio"
     grep -q "versao 1-$modo" "$RDP_BASE/servidor-rdp" || falhou "binário não instalado"
     # Depois da primeira instalação ainda não há o que reverter.
     if [ "$modo" = nla ]; then
@@ -153,4 +154,9 @@ grep -q "versao 4" "$RDP_BASE/servidor-rdp" || falhou "a atual não voltou depoi
 grep -q "versao quebrada" "$RDP_BASE/servidor-rdp.anterior" || falhou "a anterior se perdeu"
 "$RDP_SCRIPTS/S99rdp" status >/dev/null || falhou "o serviço ficou parado após reverter sem sucesso"
 diff -r "$T/conf.antes" "$RDP_CONF" || falhou "reverter sem sucesso mexeu na configuração ou nas senhas"
+
+bom 0
+instalar nla --sem-audio || falhou "instalação sem áudio"
+if grep -q "^audio" "$RDP_CONF/config"; then falhou "--sem-audio gravou a linha de áudio"; fi
+if "$T/pkg/deploy/instalar.sh" aparelho --atualizar --sem-audio 2>/dev/null; then falhou "--sem-audio aceito com --atualizar"; fi
 echo "instalador: ok"

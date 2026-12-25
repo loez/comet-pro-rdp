@@ -1,6 +1,6 @@
 #!/bin/sh
 # Roda NO COMET: instala os arquivos já copiados para a pasta deste script.
-# Uso: remoto.sh nla|tls [usuario-rdp] [us-intl|abnt2]   (senhas vêm pela entrada padrão)
+# Uso: remoto.sh nla|tls [usuario-rdp] [us-intl|abnt2] [sem-audio]   (senhas vêm pela entrada padrão)
 #      remoto.sh atualizar   (troca o programa e o S99rdp; não toca na configuração)
 #      remoto.sh reverter    (troca a versão no ar pela guardada; só usa este arquivo)
 set -eu
@@ -12,6 +12,7 @@ LOG="${RDP_LOG:-/tmp/rdp.log}"
 modo="$1"
 usuario="${2:-comet}"
 teclado="${3:-us-intl}"
+audio="${4:-}"
 
 parar() {
     [ -x "$SCRIPTS/S99rdp" ] && "$SCRIPTS/S99rdp" stop || true
@@ -124,7 +125,7 @@ gravar_configuracao() {
         echo "memsink = /dev/shm/kvmd::ustreamer::h264"
         echo "need-ustreamer = /tmp/need_ustreamer"
         echo "certificado = $CONF/certificado"
-        echo "audio = arecord -q -D multi_hdmi_input -f S16_LE -r 48000 -c 2 -t raw"
+        [ "$audio" = sem-audio ] || echo "audio = arecord -q -D multi_hdmi_input -f S16_LE -r 48000 -c 2 -t raw"
         if [ "$modo" = nla ]; then
             echo "senha-arquivo = $CONF/senha"
             echo "kvmd-usuario = admin"
