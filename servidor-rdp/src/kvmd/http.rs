@@ -16,8 +16,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tracing::warn;
 
 const PRAZO: Duration = Duration::from_secs(10);
-/// A digitação de um texto longo demora mais que as outras chamadas.
-const PRAZO_DIGITACAO: Duration = Duration::from_secs(300);
+/// Com `slow=true`, o kvmd do firmware espera isto a cada evento de tecla.
+const PAUSA_POR_EVENTO: Duration = Duration::from_millis(30);
+/// Somada à estimativa da digitação, para textos curtos e um aparelho ocupado.
+const FOLGA_DIGITACAO: Duration = Duration::from_secs(60);
 const AGENTE: &str = "comet-rdp";
 
 pub type Canal = WebSocketStream<UnixStream>;
@@ -153,6 +155,23 @@ pub async fn sair(socket: &Path, token: &str) -> anyhow::Result<()> {
     chamar(socket, "/auth/logout", token).await
 }
 
+/// Prazo para o kvmd digitar `texto` (já preparado para o layout): a estimativa
+/// pelos eventos de tecla, com metade a mais de margem.
+fn prazo_digitacao(texto: &str, teclado: Teclado) -> Duration {
+    let eventos: u32 = texto
+        .chars()
+        .map(|c| match teclado.toques(c) {
+            // Apertar e soltar a tecla, e o mesmo para Shift e AltGr.
+            Some(toques) => toques
+                .iter()
+                .map(|t| 2 + 2 * u32::from(t.shift) + 2 * u32::from(t.altgr))
+                .sum(),
+            None => 6,
+        })
+        .sum();
+    PAUSA_POR_EVENTO * eventos * 3 / 2 + FOLGA_DIGITACAO
+}
+
 pub async fn digitar(
     socket: &Path,
     token: &str,
@@ -167,12 +186,13 @@ pub async fn digitar(
             "caracteres sem tecla no layout ficaram de fora"
         );
     }
+    let prazo = prazo_digitacao(&texto, teclado);
     com_token(
         socket,
         &format!("/hid/print?keymap={}&limit=0&slow=true", teclado.keymap()),
         token,
         texto.into(),
-        PRAZO_DIGITACAO,
+        prazo,
     )
     .await
 }
@@ -200,8 +220,29 @@ pub async fn abrir_canal(socket: &Path, token: &str) -> anyhow::Result<Canal> {
 
 #[cfg(test)]
 mod testes {
+    use super::*;
+
+    #[test]
+    fn prazo_cresce_com_o_texto() {
+        let prazo = |texto: &str, teclado: Teclado| {
+            prazo_digitacao(&teclado.preparar(texto).0, teclado).as_secs()
+        };
+        for teclado in [Teclado::Abnt2, Teclado::UsInternacional] {
+            assert_eq!(prazo("", teclado), 60);
+            assert!(prazo("ls -la\n", teclado) < 62);
+            // 4096 caracteres de código levam cerca de 311 s no aparelho.
+            assert!(prazo(&"a".repeat(4096), teclado) > 400);
+            // Com Shift, são o dobro de eventos.
+            assert!(prazo(&"A".repeat(4096), teclado) > 700);
+        }
+        // Só aspas, que são teclas mortas: cerca de 369 s no aparelho.
+        assert!(prazo(&"\"".repeat(4096), Teclado::UsInternacional) > 700);
+        // No mínimo Shift, tecla morta e espaço, a 30 ms por evento.
+        assert!(prazo(&"\"".repeat(4096), Teclado::UsInternacional) > 4096 * 6 * 30 / 1000);
+    }
+
     #[test]
     fn formulario() {
-        assert_eq!(super::codificar("a b&c=+%ç"), "a%20b%26c%3D%2B%25%C3%A7");
+        assert_eq!(codificar("a b&c=+%ç"), "a%20b%26c%3D%2B%25%C3%A7");
     }
 }
