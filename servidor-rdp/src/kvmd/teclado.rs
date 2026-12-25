@@ -12,6 +12,17 @@ pub enum Teclado {
 }
 
 impl Teclado {
+    /// Layout correspondente ao que o cliente RDP informa (`keyboardLayout`,
+    /// MS-RDPBCGR 2.2.1.3.2). O idioma fica nos 16 bits de baixo: português do
+    /// Brasil é ABNT2 e inglês dos EUA, US-Internacional.
+    pub fn do_cliente(layout: u32) -> Option<Self> {
+        match layout & 0xffff {
+            0x0416 => Some(Self::Abnt2),
+            0x0409 => Some(Self::UsInternacional),
+            _ => None,
+        }
+    }
+
     pub(super) fn keymap(self) -> &'static str {
         match self {
             Self::Abnt2 => "pt-br",

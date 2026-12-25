@@ -4,7 +4,7 @@ set -eu
 
 uso() {
     cat <<'FIM'
-uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2] [--sem-audio]
+uso: instalar.sh <ip-do-comet> [nla|tls] [us-intl|abnt2|auto] [--sem-audio]
      instalar.sh --atualizar <ip-do-comet>
      instalar.sh --reverter <ip-do-comet>
   O último argumento é o layout do computador controlado (padrão us-intl).
@@ -75,7 +75,7 @@ if [ "$atualizar" = 1 ]; then
 fi
 modo="${modo:-nla}"
 teclado="${teclado:-us-intl}"
-case "$teclado" in us-intl | abnt2) ;; *) echo "teclado inválido: $teclado" >&2; exit 2 ;; esac
+case "$teclado" in us-intl | abnt2 | auto) ;; *) echo "teclado inválido: $teclado" >&2; exit 2 ;; esac
 case "$modo" in nla | tls | atualizar) ;; *) echo "modo inválido: $modo" >&2; exit 2 ;; esac
 cd "$(dirname "$0")"
 

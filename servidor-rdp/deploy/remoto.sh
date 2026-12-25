@@ -1,6 +1,6 @@
 #!/bin/sh
 # Roda NO COMET: instala os arquivos já copiados para a pasta deste script.
-# Uso: remoto.sh nla|tls [usuario-rdp] [us-intl|abnt2] [sem-audio]   (senhas vêm pela entrada padrão)
+# Uso: remoto.sh nla|tls [usuario-rdp] [us-intl|abnt2|auto] [sem-audio]   (senhas vêm pela entrada padrão)
 #      remoto.sh atualizar   (troca o programa e o S99rdp; não toca na configuração)
 #      remoto.sh reverter    (troca a versão no ar pela guardada; só usa este arquivo)
 set -eu

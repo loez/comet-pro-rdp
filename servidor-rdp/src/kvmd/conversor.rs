@@ -1,6 +1,8 @@
 //! Máquina de estados que transforma eventos do RDP em mensagens do kvmd.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
 use tracing::debug;
@@ -56,6 +58,10 @@ pub struct Conversor {
     pausa: bool,
     /// Tecla engolida pelo atalho de colar, à espera de ser solta.
     atalho: Option<u16>,
+    /// Com `colar = ctrl-v`: diz se a última cópia foi feita no cliente.
+    copia_do_cliente: Option<Arc<AtomicBool>>,
+    /// Ctrl apertados no teclado do cliente, mesmo que já soltos no alvo.
+    ctrl_no_cliente: BTreeSet<u16>,
     resto_vertical: i32,
     resto_horizontal: i32,
     leds: Option<Leds>,
@@ -74,12 +80,26 @@ impl Conversor {
             trocadas: BTreeMap::new(),
             pausa: false,
             atalho: None,
+            copia_do_cliente: None,
+            ctrl_no_cliente: BTreeSet::new(),
             resto_vertical: 0,
             resto_horizontal: 0,
             leds: None,
             sincronismo: None,
             saida: Vec::new(),
         }
+    }
+
+    /// Liga o Ctrl+V como atalho de colar. Vale a última cópia: se `do_cliente`
+    /// estiver ligado, o texto do cliente é digitado; um Ctrl+C ou Ctrl+X na
+    /// sessão o desliga, e o Ctrl+V volta a ir para o alvo.
+    pub fn colar_com_ctrl_v(&mut self, do_cliente: Arc<AtomicBool>) {
+        self.copia_do_cliente = Some(do_cliente);
+    }
+
+    /// Passa a usar o layout da conexão atual.
+    pub fn usar_layout(&mut self, layout: Teclado) {
+        self.layout = layout;
     }
 
     pub fn converter(&mut self, evento: Evento, tela: (u16, u16)) -> Vec<Saida> {
@@ -139,6 +159,37 @@ impl Conversor {
         }
     }
 
+    /// Trata a tecla apertada no modo `colar = ctrl-v`. `true` se ela virou
+    /// o pedido de colar e não deve ir para o alvo.
+    fn atalho_ctrl_v(&mut self, evdev: u16) -> bool {
+        let Some(do_cliente) = self.copia_do_cliente.clone() else {
+            return false;
+        };
+        if self.ctrl_no_cliente.is_empty() || self.ctrl_no_cliente.contains(&evdev) {
+            return false;
+        }
+        let tem = |codigos: &[u16]| codigos.iter().any(|c| self.teclas.contains(c));
+        // Com Alt é AltGr ou outro atalho; com a tecla Windows, também.
+        let puro = !tem(&[teclas::LALT, teclas::ALTGR, teclas::LWIN, teclas::RWIN]);
+        let shift = tem(&[teclas::LSHIFT, teclas::RSHIFT]);
+        let copia = evdev == teclas::C || !shift && matches!(evdev, teclas::X | teclas::INSERT);
+        if puro && copia {
+            do_cliente.store(false, Ordering::Relaxed);
+        }
+        if puro && !shift && evdev == teclas::V && do_cliente.load(Ordering::Relaxed) {
+            self.soltar();
+            self.atalho = Some(evdev);
+            self.saida.push(Saida::Colar);
+            return true;
+        }
+        // Uma colagem anterior soltou o Ctrl no alvo, mas o usuário o mantém
+        // apertado: devolve antes da tecla.
+        for codigo in self.ctrl_no_cliente.clone() {
+            self.apertar(codigo);
+        }
+        false
+    }
+
     fn ctrl_e_alt(&self) -> bool {
         let tem = |a, b| self.teclas.contains(&a) || self.teclas.contains(&b);
         tem(teclas::LCTRL, teclas::RCTRL) && tem(teclas::LALT, teclas::ALTGR)
@@ -160,6 +211,7 @@ impl Conversor {
             KeyboardEvent::UnicodeReleased(_) => {}
             KeyboardEvent::Synchronize(flags) => {
                 self.soltar();
+                self.ctrl_no_cliente.clear();
                 // MS-RDPBCGR 2.2.8.1.1.3.1.1.5: NumLock é 0x2, CapsLock é 0x4.
                 let desejado = Leds {
                     num: flags.bits() & 0x2 != 0,
@@ -206,6 +258,14 @@ impl Conversor {
             return;
         };
 
+        if matches!(evdev, teclas::LCTRL | teclas::RCTRL) {
+            if apertada {
+                self.ctrl_no_cliente.insert(evdev);
+            } else {
+                self.ctrl_no_cliente.remove(&evdev);
+            }
+        }
+
         // Ctrl+Alt+Insert, ou Ctrl+Alt+Shift+V nos teclados sem Insert (Mac).
         if self.atalho == Some(evdev) {
             if !apertada {
@@ -221,6 +281,10 @@ impl Conversor {
             self.soltar();
             self.atalho = Some(evdev);
             self.saida.push(Saida::Colar);
+            return;
+        }
+
+        if apertada && self.copia_do_cliente.is_some() && self.atalho_ctrl_v(evdev) {
             return;
         }
 
@@ -639,5 +703,59 @@ mod testes {
             juntos[2],
             Evento::Rato(MouseEvent::Move { x: 4, .. })
         ));
+    }
+
+    #[test]
+    fn ctrl_v_digita_so_quando_a_ultima_copia_e_do_cliente() {
+        let do_cliente = Arc::new(AtomicBool::new(true));
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
+        c.colar_com_ctrl_v(Arc::clone(&do_cliente));
+        let tecla = |c: &mut Conversor, codigo, apertada| {
+            let (extended, extended1) = (false, false);
+            let evento = if apertada {
+                KeyboardEvent::Pressed {
+                    code: codigo,
+                    extended,
+                    extended1,
+                }
+            } else {
+                KeyboardEvent::Released {
+                    code: codigo,
+                    extended,
+                    extended1,
+                }
+            };
+            c.converter(Evento::Teclado(evento), (1920, 1080))
+        };
+        let (ctrl, x, c_, v) = (0x1D, 0x2D, 0x2E, 0x2F);
+
+        tecla(&mut c, ctrl, true);
+        assert_eq!(tecla(&mut c, v, true).last(), Some(&Saida::Colar));
+        assert!(tecla(&mut c, v, false).is_empty());
+        // Sem soltar o Ctrl, um segundo V cola de novo.
+        assert!(tecla(&mut c, v, true).contains(&Saida::Colar));
+        tecla(&mut c, v, false);
+        // E um Ctrl+X leva o Ctrl de volta ao alvo.
+        let saidas = tecla(&mut c, x, true);
+        assert_eq!(
+            saidas,
+            [
+                Saida::Mensagem(teclas::msg_tecla(teclas::LCTRL, true)),
+                Saida::Mensagem(teclas::msg_tecla(teclas::X, true)),
+            ]
+        );
+        assert!(!do_cliente.load(Ordering::Relaxed));
+        tecla(&mut c, x, false);
+        // A cópia agora é do alvo: o Ctrl+V vai para ele.
+        assert_eq!(
+            tecla(&mut c, v, true),
+            [Saida::Mensagem(teclas::msg_tecla(teclas::V, true))]
+        );
+        tecla(&mut c, v, false);
+        do_cliente.store(true, Ordering::Relaxed);
+        assert!(tecla(&mut c, v, true).contains(&Saida::Colar));
+        tecla(&mut c, v, false);
+        tecla(&mut c, c_, true);
+        assert!(!do_cliente.load(Ordering::Relaxed));
     }
 }

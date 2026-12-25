@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -31,6 +31,11 @@ pub struct OpcoesEntrada {
     pub bitrate: u32,
     /// Layout do computador controlado.
     pub teclado: Teclado,
+    /// Usa o layout que o cliente RDP informar; `teclado` vale quando ele não
+    /// informar um conhecido.
+    pub teclado_auto: bool,
+    /// O Ctrl+V digita o texto do cliente quando a última cópia foi feita lá.
+    pub colar_ctrl_v: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +58,10 @@ struct Interno {
     socket: Option<PathBuf>,
     tela: Dimensoes,
     opcoes: OpcoesEntrada,
+    /// Layout em uso na conexão atual.
+    teclado: Mutex<Teclado>,
+    /// A última cópia conhecida foi um texto no cliente.
+    copia_do_cliente: Arc<AtomicBool>,
     atual: Mutex<Option<Ativa>>,
     proxima: AtomicU64,
     colar: Mutex<Option<Acao>>,
@@ -97,6 +106,8 @@ enum Login {
 impl Kvmd {
     pub fn novo(socket: Option<PathBuf>, tela: Dimensoes, opcoes: OpcoesEntrada) -> Self {
         let interno = Interno {
+            teclado: Mutex::new(opcoes.teclado),
+            copia_do_cliente: Arc::default(),
             socket,
             tela,
             opcoes,
@@ -237,7 +248,7 @@ impl Kvmd {
             .context("sem token")?;
         let texto = texto.replace("\r\n", "\n");
         tokio::select! {
-            resultado = http::digitar(&socket, &valor, texto, self.interno.opcoes.teclado) => resultado,
+            resultado = http::digitar(&socket, &valor, texto, self.teclado()) => resultado,
             () = async { while token.changed().await.is_ok() {} } => anyhow::bail!("sessão encerrada"),
         }
     }
@@ -278,6 +289,33 @@ impl Kvmd {
 
     fn socket(&self) -> Option<PathBuf> {
         self.interno.socket.clone()
+    }
+
+    /// Escolhe o layout da conexão a partir do informado pelo cliente.
+    pub(crate) fn layout_do_cliente(&self, layout: u32) {
+        let opcoes = &self.interno.opcoes;
+        let escolhido = opcoes
+            .teclado_auto
+            .then(|| Teclado::do_cliente(layout))
+            .flatten()
+            .unwrap_or(opcoes.teclado);
+        *travar(&self.interno.teclado) = escolhido;
+        info!(
+            cliente = format_args!("{layout:#010x}"),
+            usado = ?escolhido,
+            "layout de teclado"
+        );
+    }
+
+    fn teclado(&self) -> Teclado {
+        *travar(&self.interno.teclado)
+    }
+
+    /// Avisa se a cópia mais recente é um texto do cliente.
+    pub(crate) fn marcar_copia_do_cliente(&self, do_cliente: bool) {
+        self.interno
+            .copia_do_cliente
+            .store(do_cliente, Ordering::Relaxed);
     }
 
     fn tela(&self) -> (u16, u16) {
@@ -341,12 +379,39 @@ impl RdpServerInputHandler for EntradaKvmd {
 mod testes {
     use super::*;
 
+    #[test]
+    fn layout_do_cliente_so_vale_no_modo_automatico() {
+        let novo = |teclado_auto| {
+            let opcoes = OpcoesEntrada {
+                rolagem: 4,
+                bitrate: 0,
+                teclado: Teclado::UsInternacional,
+                teclado_auto,
+                colar_ctrl_v: false,
+            };
+            Kvmd::novo(None, Dimensoes::nova(1920, 1080), opcoes)
+        };
+        let auto = novo(true);
+        auto.layout_do_cliente(0x0000_0416);
+        assert_eq!(auto.teclado(), Teclado::Abnt2);
+        // Cada conexão escolhe de novo; um desconhecido volta ao configurado.
+        auto.layout_do_cliente(0x0000_040c);
+        assert_eq!(auto.teclado(), Teclado::UsInternacional);
+        auto.layout_do_cliente(0x0002_0409);
+        assert_eq!(auto.teclado(), Teclado::UsInternacional);
+        let fixo = novo(false);
+        fixo.layout_do_cliente(0x0000_0416);
+        assert_eq!(fixo.teclado(), Teclado::UsInternacional);
+    }
+
     #[tokio::test]
     async fn panico_na_entrada_derruba_a_sessao() {
         let opcoes = OpcoesEntrada {
             rolagem: 4,
             bitrate: 0,
             teclado: Default::default(),
+            teclado_auto: false,
+            colar_ctrl_v: false,
         };
         let kvmd = Kvmd::novo(None, Dimensoes::nova(1920, 1080), opcoes);
         let quedas = Arc::new(AtomicU64::new(0));

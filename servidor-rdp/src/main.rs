@@ -74,6 +74,8 @@ async fn main() -> anyhow::Result<()> {
             rolagem: config.rolagem,
             bitrate: config.bitrate,
             teclado: config.teclado,
+            teclado_auto: config.teclado_auto,
+            colar_ctrl_v: config.colar_ctrl_v,
         },
     );
     let nla = matches!(config.modo, Modo::Nla { .. });

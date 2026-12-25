@@ -185,6 +185,14 @@ Pasting is simulated typing, not a real clipboard: plain text only, up to
 time: press the shortcut again to cancel it. Characters that cannot be typed
 (such as `€` or `°`) are left out, and the log says how many.
 
+### Paste with Ctrl+V
+
+With `colar = ctrl-v` in `/etc/kvmd/user/rdp/config` (and the service
+restarted), Ctrl+V also pastes the text from your computer. The latest copy
+wins: if you copied on your computer, the text is typed; if you used Ctrl+C or
+Ctrl+X inside the session, Ctrl+V pastes the controlled computer's clipboard.
+Copying there with the right mouse button is not noticed.
+
 ### Keyboard layout
 
 The third argument of the installer tells the server which layout the
@@ -192,6 +200,10 @@ The third argument of the installer tells the server which layout the
 
 - `us-intl` (installer default): Windows "United States-International".
 - `abnt2`: Brazilian ABNT2.
+- `auto`: uses the layout your RDP client reports on each connection (Brazilian
+  Portuguese: ABNT2; US English: US-International; anything else:
+  US-International). It only works if the controlled computer uses the same
+  layout as yours.
 
 No other layouts are supported. The same setting applies to text a client sends
 as Unicode characters (as some on-screen keyboards do).

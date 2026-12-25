@@ -228,13 +228,14 @@ impl ConnectionHandler for Conexoes {
         }
     }
 
-    fn on_connection_info(&mut self, _info: &ConnectionInfo) {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
         let Some(ip) = travar(&self.estado).atual else {
             return;
         };
         // Uma reativação repete a chamada: o início é registrado uma vez só.
         if self.sessao.replace(ip).is_none() {
             info!(%ip, "sessão iniciada");
+            self.kvmd.layout_do_cliente(info.keyboard_layout);
         }
         let Some(credencial) = &self.nla else { return };
         // Sem credencial, a sessão só existe no modo de teste sem kvmd.

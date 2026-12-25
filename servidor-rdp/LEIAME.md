@@ -29,8 +29,17 @@ No modo `nla`, o instalador pede a senha nova do RDP duas vezes e recusa senhas
 com menos de 12 caracteres.
 
 O layout do computador controlado vem de `teclado` na configuração: `us-intl`
-("Estados Unidos (Internacional)", padrão do instalador) ou `abnt2`. Ele precisa
-ser o mesmo do sistema controlado, ou o texto colado sai trocado.
+("Estados Unidos (Internacional)", padrão do instalador), `abnt2` ou `auto`. Ele
+precisa ser o mesmo do sistema controlado, ou o texto colado sai trocado. Com
+`auto`, o servidor usa o layout que o cliente RDP informa a cada conexão
+(português do Brasil: ABNT2; inglês dos EUA: US-Internacional; outro:
+US-Internacional). Serve para quem deixa o computador controlado com o mesmo
+layout do seu.
+
+Com `colar = ctrl-v` na configuração (padrão `atalho`), o Ctrl+V também cola o
+texto do cliente, valendo a última cópia: depois de copiar no cliente, ele é
+digitado; depois de um Ctrl+C ou Ctrl+X na sessão, o Ctrl+V vai para o
+computador controlado. Copiar lá pelo botão direito não é percebido.
 
 No computador controlado: saída em 1080p60 (no Comet, EDID
 "1920x1080/ASUS/60Hz") e, se as cores saírem lavadas, RGB completo (0-255).

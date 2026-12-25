@@ -25,7 +25,8 @@ chaves (as mesmas no arquivo):
   ponteiro      oculto | padrao (padrão oculto)
   rolagem       unidades por clique da roda (padrão 4)
   bitrate       kbit/s pedidos ao kvmd (padrão 10000; 0 não altera)
-  teclado       layout do computador controlado: abnt2 (padrão) | us-intl
+  colar         atalho (padrão) | ctrl-v (o Ctrl+V também cola o do cliente)
+  teclado       layout do computador controlado: abnt2 (padrão) | us-intl | auto (o do cliente)
   need-ustreamer  arquivo que mantém o streamer ligado (só com memsink)";
 
 #[derive(Debug)]
@@ -45,6 +46,8 @@ pub struct Config {
     pub bitrate: u32,
     pub need_ustreamer: Option<PathBuf>,
     pub teclado: Teclado,
+    pub teclado_auto: bool,
+    pub colar_ctrl_v: bool,
 }
 
 impl Config {
@@ -80,6 +83,8 @@ impl Config {
         let (mut ocultar_ponteiro, mut rolagem) = (true, 4);
         let (mut bitrate, mut need_ustreamer) = (10_000, None);
         let mut teclado = Teclado::default();
+        let mut teclado_auto = false;
+        let mut colar_ctrl_v = false;
         for (chave, valor) in pares {
             match chave.as_str() {
                 "escutar" => escutar = valor,
@@ -103,8 +108,18 @@ impl Config {
                 }
                 "rolagem" => rolagem = valor.parse().context("rolagem inválida")?,
                 "bitrate" => bitrate = valor.parse().context("bitrate inválido")?,
+                "colar" => {
+                    colar_ctrl_v = match valor.as_str() {
+                        "atalho" => false,
+                        "ctrl-v" => true,
+                        _ => bail!("colar inválido: {valor}"),
+                    }
+                }
                 "teclado" => {
+                    teclado_auto = valor == "auto";
                     teclado = match valor.as_str() {
+                        // Vale enquanto o cliente não informar um conhecido.
+                        "auto" => Teclado::UsInternacional,
                         "abnt2" => Teclado::Abnt2,
                         "us-intl" => Teclado::UsInternacional,
                         _ => bail!("teclado inválido: {valor}"),
@@ -169,6 +184,8 @@ impl Config {
             bitrate,
             need_ustreamer,
             teclado,
+            teclado_auto,
+            colar_ctrl_v,
         })
     }
 }

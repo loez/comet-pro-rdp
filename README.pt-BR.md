@@ -183,6 +183,14 @@ texto puro, até 4096 bytes (UTF-8). Texto maior é ignorado por inteiro. Roda u
 colagem por vez: repita o atalho para cancelar. Caracteres que não dá para
 digitar (como `€` ou `°`) ficam de fora, e o log diz quantos.
 
+### Colar com Ctrl+V
+
+Com `colar = ctrl-v` em `/etc/kvmd/user/rdp/config` (e o serviço reiniciado), o
+Ctrl+V também cola o texto do seu computador. Vale a última cópia: se você
+copiou no seu computador, o texto é digitado; se usou Ctrl+C ou Ctrl+X dentro
+da sessão, o Ctrl+V cola o do computador controlado. Copiar lá pelo botão
+direito não é percebido.
+
 ### Layout de teclado
 
 O terceiro argumento do instalador diz ao servidor qual layout o **computador
@@ -190,6 +198,9 @@ controlado** usa. Se não bater, o texto colado sai trocado.
 
 - `us-intl` (padrão do instalador): "Estados Unidos (Internacional)" do Windows.
 - `abnt2`: ABNT2 brasileiro.
+- `auto`: usa o layout que o seu cliente RDP informa a cada conexão (português
+  do Brasil: ABNT2; inglês dos EUA: US-Internacional; outro: US-Internacional).
+  Só funciona se o computador controlado estiver com o mesmo layout do seu.
 
 Não há outros layouts. A mesma opção vale para o texto que o cliente envia como
 caracteres Unicode (como fazem alguns teclados virtuais).

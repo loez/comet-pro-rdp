@@ -66,6 +66,8 @@ impl Falso {
                 rolagem: 4,
                 bitrate: 0,
                 teclado: Default::default(),
+                teclado_auto: false,
+                colar_ctrl_v: false,
             },
         )
     }
@@ -195,6 +197,8 @@ async fn respostas_do_login() {
             rolagem: 4,
             bitrate: 0,
             teclado: Default::default(),
+            teclado_auto: false,
+            colar_ctrl_v: false,
         },
     );
     assert!(sem_kvmd.entrar("admin", "certa", ip()).await.is_err());

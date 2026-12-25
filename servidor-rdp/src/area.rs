@@ -4,6 +4,7 @@
 //! quando o usuário aperta Ctrl+Alt+Insert (ou Ctrl+Alt+Shift+V). Apertar de
 //! novo durante a digitação a cancela.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory};
@@ -24,6 +25,8 @@ const TEXTO_MAXIMO: usize = 4096;
 
 type Remetente = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
 type Texto = Arc<Mutex<Option<String>>>;
+/// Resumo do último texto recebido, que sobrevive à reconexão.
+type Visto = Arc<Mutex<Option<u64>>>;
 
 fn travar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -33,6 +36,7 @@ struct Fabrica {
     kvmd: Kvmd,
     remetente: Remetente,
     texto: Texto,
+    visto: Visto,
 }
 
 pub fn fabrica(kvmd: Kvmd) -> Option<Box<dyn CliprdrServerFactory>> {
@@ -63,6 +67,7 @@ pub fn fabrica(kvmd: Kvmd) -> Option<Box<dyn CliprdrServerFactory>> {
         kvmd,
         remetente: Remetente::default(),
         texto,
+        visto: Visto::default(),
     }))
 }
 
@@ -84,7 +89,11 @@ impl ServerEventSender for Fabrica {
 impl CliprdrBackendFactory for Fabrica {
     fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
         travar(&self.texto).take();
+        self.kvmd.marcar_copia_do_cliente(false);
         Box::new(Recebimento {
+            kvmd: self.kvmd.clone(),
+            visto: Arc::clone(&self.visto),
+            primeiro: true,
             remetente: Arc::clone(&self.remetente),
             texto: Arc::clone(&self.texto),
             pendentes: 0,
@@ -96,6 +105,10 @@ impl CliprdrBackendFactory for Fabrica {
 impl CliprdrServerFactory for Fabrica {}
 
 struct Recebimento {
+    kvmd: Kvmd,
+    visto: Visto,
+    /// O primeiro texto de uma conexão é o que já estava copiado.
+    primeiro: bool,
     remetente: Remetente,
     texto: Texto,
     /// Pedidos sem resposta; só a resposta do mais novo vale.
@@ -160,6 +173,8 @@ impl CliprdrBackend for Recebimento {
 
     fn on_remote_copy(&mut self, formatos: &[ClipboardFormat]) {
         travar(&self.texto).take();
+        // Vale de novo quando o texto chegar; imagem ou arquivo não se digita.
+        self.kvmd.marcar_copia_do_cliente(false);
         self.ha_texto = formatos
             .iter()
             .any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT);
@@ -183,7 +198,18 @@ impl CliprdrBackend for Recebimento {
             return;
         }
         match ler_texto(&resposta) {
-            Ok(texto) => *travar(&self.texto) = (!texto.is_empty()).then_some(texto),
+            Ok(texto) if !texto.is_empty() => {
+                let mut resumo = DefaultHasher::new();
+                texto.hash(&mut resumo);
+                let anterior = travar(&self.visto).replace(resumo.finish());
+                // Ao reconectar, o mesmo texto não passa na frente do que foi
+                // copiado no alvo.
+                let repetido = self.primeiro && anterior == Some(resumo.finish());
+                self.primeiro = false;
+                *travar(&self.texto) = Some(texto);
+                self.kvmd.marcar_copia_do_cliente(!repetido);
+            }
+            Ok(_) => {}
             Err(Recusa::Grande) => warn!(
                 limite = TEXTO_MAXIMO,
                 "texto copiado passa do limite: ignorado por inteiro"

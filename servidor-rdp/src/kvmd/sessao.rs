@@ -1,5 +1,6 @@
 //! Tarefa de uma sessão: lê o websocket continuamente e escreve a entrada.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -111,6 +112,9 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
     });
 
     let mut conversor = Conversor::novo(kvmd.opcoes().rolagem, kvmd.opcoes().teclado);
+    if kvmd.opcoes().colar_ctrl_v {
+        conversor.colar_com_ctrl_v(Arc::clone(&kvmd.interno.copia_do_cliente));
+    }
     let mut lote = Vec::new();
     let queda = loop {
         let resultado = tokio::select! {
@@ -134,6 +138,7 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
                     break None;
                 }
                 let mut saidas = Vec::new();
+                conversor.usar_layout(kvmd.teclado());
                 for evento in juntar(std::mem::take(&mut lote)) {
                     saidas.extend(conversor.converter(evento, kvmd.tela()));
                 }
