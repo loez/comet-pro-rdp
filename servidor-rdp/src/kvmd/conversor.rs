@@ -60,6 +60,9 @@ pub struct Conversor {
     atalho: Option<u16>,
     /// Com `colar = ctrl-v`: diz se a última cópia foi feita no cliente.
     copia_do_cliente: Option<Arc<AtomicBool>>,
+    /// Com `colar = ctrl-v`: ligado aqui ao pedir a colagem e desligado por
+    /// quem digita, quando ela acaba.
+    colando: Arc<AtomicBool>,
     /// Ctrl apertados no teclado do cliente, mesmo que já soltos no alvo.
     ctrl_no_cliente: BTreeSet<u16>,
     resto_vertical: i32,
@@ -81,6 +84,7 @@ impl Conversor {
             pausa: false,
             atalho: None,
             copia_do_cliente: None,
+            colando: Arc::default(),
             ctrl_no_cliente: BTreeSet::new(),
             resto_vertical: 0,
             resto_horizontal: 0,
@@ -93,8 +97,14 @@ impl Conversor {
     /// Liga o Ctrl+V como atalho de colar. Vale a última cópia: se `do_cliente`
     /// estiver ligado, o texto do cliente é digitado; um Ctrl+C ou Ctrl+X na
     /// sessão o desliga, e o Ctrl+V volta a ir para o alvo.
-    pub fn colar_com_ctrl_v(&mut self, do_cliente: Arc<AtomicBool>) {
+    ///
+    /// Enquanto `colando` estiver ligado, o Ctrl não volta ao alvo, para o texto
+    /// digitado não virar atalhos.
+    pub fn colar_com_ctrl_v(&mut self, do_cliente: Arc<AtomicBool>, colando: Arc<AtomicBool>) {
         self.copia_do_cliente = Some(do_cliente);
+        // Uma sessão nova não herda a colagem da anterior.
+        colando.store(false, Ordering::Relaxed);
+        self.colando = colando;
     }
 
     /// Passa a usar o layout da conexão atual.
@@ -141,6 +151,21 @@ impl Conversor {
         self.atalho = None;
     }
 
+    /// Solta tudo e pede a colagem, engolindo a tecla do atalho.
+    fn pedir_colagem(&mut self, tecla: u16) {
+        self.soltar();
+        self.atalho = Some(tecla);
+        // Já vale para o resto do lote de eventos, antes de a digitação começar.
+        if self.copia_do_cliente.is_some() {
+            self.colando.store(true, Ordering::Relaxed);
+        }
+        self.saida.push(Saida::Colar);
+    }
+
+    fn colando(&self) -> bool {
+        self.colando.load(Ordering::Relaxed)
+    }
+
     fn tocar(&mut self, codigo: u16) {
         self.mensagem(teclas::msg_tecla(codigo, true));
         self.mensagem(teclas::msg_tecla(codigo, false));
@@ -172,15 +197,32 @@ impl Conversor {
         // Com Alt é AltGr ou outro atalho; com a tecla Windows, também.
         let puro = !tem(&[teclas::LALT, teclas::ALTGR, teclas::LWIN, teclas::RWIN]);
         let shift = tem(&[teclas::LSHIFT, teclas::RSHIFT]);
+        let cola = puro && !shift && evdev == teclas::V && do_cliente.load(Ordering::Relaxed);
+        // Durante a digitação o Ctrl não volta ao alvo, e a tecla apertada com
+        // ele é engolida. Os outros modificadores passam, para Ctrl+Alt+Insert
+        // poder cancelar.
+        let modificador = [
+            teclas::LSHIFT,
+            teclas::RSHIFT,
+            teclas::LALT,
+            teclas::ALTGR,
+            teclas::LWIN,
+            teclas::RWIN,
+        ]
+        .contains(&evdev);
+        if !cola && !modificador && self.colando() {
+            return true;
+        }
         let copia = evdev == teclas::C || !shift && matches!(evdev, teclas::X | teclas::INSERT);
         if puro && copia {
             do_cliente.store(false, Ordering::Relaxed);
         }
-        if puro && !shift && evdev == teclas::V && do_cliente.load(Ordering::Relaxed) {
-            self.soltar();
-            self.atalho = Some(evdev);
-            self.saida.push(Saida::Colar);
+        if cola {
+            self.pedir_colagem(evdev);
             return true;
+        }
+        if self.colando() {
+            return false;
         }
         // Uma colagem anterior soltou o Ctrl no alvo, mas o usuário o mantém
         // apertado: devolve antes da tecla.
@@ -266,6 +308,12 @@ impl Conversor {
             }
         }
 
+        // Nem repetição nem um novo aperto do Ctrl chegam ao alvo enquanto o
+        // texto é digitado.
+        if apertada && self.colando() && matches!(evdev, teclas::LCTRL | teclas::RCTRL) {
+            return;
+        }
+
         // Ctrl+Alt+Insert, ou Ctrl+Alt+Shift+V nos teclados sem Insert (Mac).
         if self.atalho == Some(evdev) {
             if !apertada {
@@ -274,13 +322,15 @@ impl Conversor {
             return;
         }
         let shift = self.teclas.contains(&teclas::LSHIFT) || self.teclas.contains(&teclas::RSHIFT);
+        // Durante a digitação o Ctrl só existe no cliente.
+        let cancela = self.colando()
+            && !self.ctrl_no_cliente.is_empty()
+            && (self.teclas.contains(&teclas::LALT) || self.teclas.contains(&teclas::ALTGR));
         if apertada
             && (evdev == teclas::INSERT || (evdev == teclas::V && shift))
-            && self.ctrl_e_alt()
+            && (cancela || self.ctrl_e_alt())
         {
-            self.soltar();
-            self.atalho = Some(evdev);
-            self.saida.push(Saida::Colar);
+            self.pedir_colagem(evdev);
             return;
         }
 
@@ -709,7 +759,8 @@ mod testes {
     fn ctrl_v_digita_so_quando_a_ultima_copia_e_do_cliente() {
         let do_cliente = Arc::new(AtomicBool::new(true));
         let mut c = Conversor::novo(4, Teclado::Abnt2);
-        c.colar_com_ctrl_v(Arc::clone(&do_cliente));
+        let colando = Arc::new(AtomicBool::new(false));
+        c.colar_com_ctrl_v(Arc::clone(&do_cliente), Arc::clone(&colando));
         let tecla = |c: &mut Conversor, codigo, apertada| {
             let (extended, extended1) = (false, false);
             let evento = if apertada {
@@ -732,9 +783,11 @@ mod testes {
         tecla(&mut c, ctrl, true);
         assert_eq!(tecla(&mut c, v, true).last(), Some(&Saida::Colar));
         assert!(tecla(&mut c, v, false).is_empty());
+        colando.store(false, Ordering::Relaxed);
         // Sem soltar o Ctrl, um segundo V cola de novo.
         assert!(tecla(&mut c, v, true).contains(&Saida::Colar));
         tecla(&mut c, v, false);
+        colando.store(false, Ordering::Relaxed);
         // E um Ctrl+X leva o Ctrl de volta ao alvo.
         let saidas = tecla(&mut c, x, true);
         assert_eq!(
@@ -755,7 +808,45 @@ mod testes {
         do_cliente.store(true, Ordering::Relaxed);
         assert!(tecla(&mut c, v, true).contains(&Saida::Colar));
         tecla(&mut c, v, false);
+        colando.store(false, Ordering::Relaxed);
         tecla(&mut c, c_, true);
         assert!(!do_cliente.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn durante_a_colagem_o_ctrl_nao_volta_ao_alvo() {
+        let do_cliente = Arc::new(AtomicBool::new(true));
+        let colando = Arc::new(AtomicBool::new(false));
+        let mut c = Conversor::novo(4, Teclado::Abnt2);
+        c.colar_com_ctrl_v(Arc::clone(&do_cliente), Arc::clone(&colando));
+        let (ctrl, alt, a, x, v) = (0x1D, 0x38, 0x1E, 0x2D, 0x2F);
+
+        k(&mut c, ctrl, false, true);
+        assert_eq!(k(&mut c, v, false, true).last(), Some(&Saida::Colar));
+        k(&mut c, v, false, false);
+        // Repetição do Ctrl, outra tecla com ele e um Ctrl novo: nada vai.
+        assert_eq!(k(&mut c, ctrl, false, true), vec![]);
+        assert_eq!(k(&mut c, x, false, true), vec![]);
+        assert_eq!(k(&mut c, x, false, false), vec![]);
+        assert!(do_cliente.load(Ordering::Relaxed));
+        k(&mut c, ctrl, false, false);
+        assert_eq!(k(&mut c, ctrl, true, true), vec![]);
+        assert_eq!(k(&mut c, a, false, true), vec![]);
+        k(&mut c, a, false, false);
+        // Sem Ctrl, a tecla é ela mesma.
+        k(&mut c, ctrl, true, false);
+        assert_eq!(k(&mut c, a, false, true), m(&[(30, true)]));
+        k(&mut c, a, false, false);
+        // Ctrl+V e Ctrl+Alt+Insert ainda cancelam.
+        k(&mut c, ctrl, false, true);
+        assert_eq!(k(&mut c, v, false, true), vec![Saida::Colar]);
+        k(&mut c, v, false, false);
+        assert_eq!(k(&mut c, alt, false, true), m(&[(56, true)]));
+        assert!(k(&mut c, 0x52, true, true).contains(&Saida::Colar));
+        k(&mut c, 0x52, true, false);
+        k(&mut c, alt, false, false);
+        // Terminada a digitação, o Ctrl segurado volta com a próxima tecla.
+        colando.store(false, Ordering::Relaxed);
+        assert_eq!(k(&mut c, x, false, true), m(&[(29, true), (45, true)]));
     }
 }

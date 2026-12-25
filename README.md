@@ -155,6 +155,12 @@ version that was running is kept instead, so running it again switches back, and
 it is restored by itself if the older one does not start. If no previous version
 was kept, it says so and changes nothing.
 
+Because the configuration is kept, an older version may reject what it does not
+know: before going back, remove the `colar` and `zero-delay` lines from
+`/etc/kvmd/user/rdp/config` and change `teclado = auto` to `us-intl` or `abnt2`.
+Reinstalling without `--atualizar` writes the configuration again, so lines added
+by hand are lost.
+
 > [!IMPORTANT]
 > **A firmware update of the Comet may erase the installation** (and your SSH
 > key). After updating the firmware, check the service (see
@@ -192,6 +198,17 @@ restarted), Ctrl+V also pastes the text from your computer. The latest copy
 wins: if you copied on your computer, the text is typed; if you used Ctrl+C or
 Ctrl+X inside the session, Ctrl+V pastes the controlled computer's clipboard.
 Copying there with the right mouse button is not noticed.
+
+- What was already copied before you connected does not count for Ctrl+V: paste
+  it with Ctrl+Alt+Insert (or Ctrl+Alt+Shift+V), or copy a different text.
+- Copying the same text as before again does not count as a new copy, including
+  what was already copied when you connected. If Ctrl+V pastes the controlled
+  computer's clipboard, use Ctrl+Alt+Insert or copy a different text first.
+- Text over 4096 bytes: Ctrl+V pastes nothing, and the log says so. After
+  copying an image or a file, which are not transferred, Ctrl+V goes to the
+  controlled computer.
+- While the text is being typed, Ctrl does not reach the controlled computer and
+  keys pressed with it are ignored; Ctrl+V or Ctrl+Alt+Insert cancel.
 
 ### Zero delay
 
@@ -356,7 +373,8 @@ controlled computer. Details (in Portuguese):
 - If the client's network drops for more than about 20 to 30 seconds, the session
   is closed and the client has to reconnect.
 - On a link slower than the video bitrate, the picture still skips; the bitrate
-  does not adapt.
+  does not adapt. With `bitrate` in the configuration, it is applied again when
+  the video signal returns, overriding a choice made in the web interface.
 - A dependency (`picky-krb`) is shipped as a patched copy in
   `servidor-rdp/vendor/` until a fixed version is released.
 - If `iptables` is missing or fails, the service still starts, without the filter.

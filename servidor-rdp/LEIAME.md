@@ -42,6 +42,17 @@ texto do cliente, valendo a última cópia: depois de copiar no cliente, ele é
 digitado; depois de um Ctrl+C ou Ctrl+X na sessão, o Ctrl+V vai para o
 computador controlado. Copiar lá pelo botão direito não é percebido.
 
+- O que já estava copiado antes de conectar não conta para o Ctrl+V: cole com
+  Ctrl+Alt+Insert (ou Ctrl+Alt+Shift+V), ou copie outro texto.
+- Copiar de novo o mesmo texto que o anterior não conta como cópia nova, nem o
+  que já estava copiado ao conectar. Se o Ctrl+V colar o do computador
+  controlado, use Ctrl+Alt+Insert ou copie antes um texto diferente.
+- Texto acima de 4096 bytes: o Ctrl+V não cola nada, e o log avisa. Depois de
+  copiar uma imagem ou um arquivo, que não são transferidos, o Ctrl+V vai para o
+  computador controlado.
+- Enquanto o texto é digitado, o Ctrl não chega ao computador controlado, e as
+  teclas apertadas com ele são ignoradas; Ctrl+V ou Ctrl+Alt+Insert cancelam.
+
 O `zero-delay` (padrão `sim`) é pedido ao `kvmd` a cada conexão: é a "resposta
 rápida" do vídeo na interface Web, e com `nao` fica a "exibição suave". Para
 desativar, ponha `zero-delay = nao` em `/etc/kvmd/user/rdp/config` e reinicie o
@@ -84,6 +95,13 @@ Para voltar à versão guardada pela última atualização ou reinstalação:
 Troca o programa e o `S99rdp` pelos `.anterior` de `/userdata/rdp`, sem tocar na
 configuração nem nas senhas. A versão que estava no ar fica no lugar deles e
 volta sozinha se a antiga não subir. Sem versão guardada, avisa e não muda nada.
+
+Como a configuração fica, uma versão anterior pode recusar o que não conhece:
+antes de reverter, apague de `/etc/kvmd/user/rdp/config` as linhas `colar` e
+`zero-delay` e troque `teclado = auto` por `us-intl` ou `abnt2`.
+
+Reinstalar sem `--atualizar` grava a configuração de novo: as linhas postas à
+mão (como `colar` e `zero-delay`) se perdem.
 
 **Uma atualização de firmware do Comet pode apagar a instalação** (e a chave
 SSH). Depois dela, confira com `S99rdp status` (veja o diagnóstico abaixo) e, se
@@ -167,4 +185,6 @@ RDP_SENHA='escolha' cargo run          # vídeo de teste em 127.0.0.1:3389
 
 - O Windows App do Android não é suportado: recusa H.264 e é desconectado.
 - O texto colado é limitado a 4096 bytes; repetir o atalho cancela a colagem.
-- O bitrate não se adapta à rede.
+- O bitrate não se adapta à rede. Com `bitrate` na configuração, ele é
+  reaplicado quando o sinal de vídeo volta, por cima de uma escolha feita na
+  interface Web.

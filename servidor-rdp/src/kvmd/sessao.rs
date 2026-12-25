@@ -164,7 +164,10 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
 
     let mut conversor = Conversor::novo(kvmd.opcoes().rolagem, kvmd.opcoes().teclado);
     if kvmd.opcoes().colar_ctrl_v {
-        conversor.colar_com_ctrl_v(Arc::clone(&kvmd.interno.copia_do_cliente));
+        conversor.colar_com_ctrl_v(
+            Arc::clone(&kvmd.interno.copia_do_cliente),
+            Arc::clone(&kvmd.interno.colando),
+        );
     }
     let mut lote = Vec::new();
     // Começa como "sem sinal": o primeiro estado bom também reaplica, porque o

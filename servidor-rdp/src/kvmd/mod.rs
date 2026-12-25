@@ -65,6 +65,8 @@ struct Interno {
     teclado: Mutex<Teclado>,
     /// A última cópia conhecida foi um texto no cliente.
     copia_do_cliente: Arc<AtomicBool>,
+    /// Há uma colagem pedida ou sendo digitada.
+    colando: Arc<AtomicBool>,
     atual: Mutex<Option<Ativa>>,
     proxima: AtomicU64,
     colar: Mutex<Option<Acao>>,
@@ -111,6 +113,7 @@ impl Kvmd {
         let interno = Interno {
             teclado: Mutex::new(opcoes.teclado),
             copia_do_cliente: Arc::default(),
+            colando: Arc::default(),
             socket,
             tela,
             opcoes,
@@ -319,6 +322,16 @@ impl Kvmd {
         self.interno
             .copia_do_cliente
             .store(do_cliente, Ordering::Relaxed);
+    }
+
+    /// A colagem acabou, foi cancelada ou não tinha o que digitar.
+    pub(crate) fn fim_da_colagem(&self) {
+        self.interno.colando.store(false, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn copia_e_do_cliente(&self) -> bool {
+        self.interno.copia_do_cliente.load(Ordering::Relaxed)
     }
 
     fn tela(&self) -> (u16, u16) {

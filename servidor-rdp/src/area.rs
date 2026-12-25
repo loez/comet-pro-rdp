@@ -3,6 +3,10 @@
 //! Só do cliente para o alvo: o texto copiado fica guardado e é digitado
 //! quando o usuário aperta Ctrl+Alt+Insert (ou Ctrl+Alt+Shift+V). Apertar de
 //! novo durante a digitação a cancela.
+//!
+//! Com `colar = ctrl-v`, o texto conta como cópia nova do cliente, colada pelo
+//! Ctrl+V, só quando difere do texto anterior e não é o primeiro anúncio da
+//! conexão (o que já estava copiado).
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,12 +28,27 @@ use crate::kvmd::Kvmd;
 const TEXTO_MAXIMO: usize = 4096;
 
 type Remetente = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
-type Texto = Arc<Mutex<Option<String>>>;
+type Texto = Arc<Mutex<Option<Guardado>>>;
 /// Resumo do último texto recebido, que sobrevive à reconexão.
 type Visto = Arc<Mutex<Option<u64>>>;
 
 fn travar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Guardado {
+    Texto(String),
+    /// Passa do limite: não é digitado, mas o Ctrl+V não vai para o alvo.
+    Grande,
+}
+
+struct FimDaColagem(Kvmd);
+
+impl Drop for FimDaColagem {
+    fn drop(&mut self) {
+        self.0.fim_da_colagem();
+    }
 }
 
 struct Fabrica {
@@ -49,16 +68,27 @@ pub fn fabrica(kvmd: Kvmd) -> Option<Box<dyn CliprdrServerFactory>> {
         let mut colagem = travar(&colagem);
         if let Some(anterior) = colagem.take().filter(|t| !t.is_finished()) {
             anterior.abort();
+            destino.fim_da_colagem();
             info!("colagem cancelada");
             return;
         }
-        let Some(texto) = travar(&guardado).clone() else {
-            debug!("atalho de colar sem texto copiado");
-            return;
+        let fim = FimDaColagem(destino.clone());
+        let texto = match travar(&guardado).clone() {
+            Some(Guardado::Texto(texto)) => texto,
+            Some(Guardado::Grande) => {
+                warn!(
+                    limite = TEXTO_MAXIMO,
+                    "texto copiado passa do limite: nada colado"
+                );
+                return;
+            }
+            None => {
+                debug!("atalho de colar sem texto copiado");
+                return;
+            }
         };
-        let destino = destino.clone();
         *colagem = Some(tokio::spawn(async move {
-            if let Err(erro) = destino.digitar(&texto).await {
+            if let Err(erro) = fim.0.digitar(&texto).await {
                 warn!(erro = %format_args!("{erro:#}"), "falha ao digitar o texto copiado");
             }
         }));
@@ -93,7 +123,8 @@ impl CliprdrBackendFactory for Fabrica {
         Box::new(Recebimento {
             kvmd: self.kvmd.clone(),
             visto: Arc::clone(&self.visto),
-            primeiro: true,
+            anunciado: false,
+            inicial: false,
             remetente: Arc::clone(&self.remetente),
             texto: Arc::clone(&self.texto),
             pendentes: 0,
@@ -107,8 +138,10 @@ impl CliprdrServerFactory for Fabrica {}
 struct Recebimento {
     kvmd: Kvmd,
     visto: Visto,
-    /// O primeiro texto de uma conexão é o que já estava copiado.
-    primeiro: bool,
+    /// A conexão já recebeu algum anúncio, com ou sem texto.
+    anunciado: bool,
+    /// O anúncio em curso é o primeiro da conexão: o que já estava copiado.
+    inicial: bool,
     remetente: Remetente,
     texto: Texto,
     /// Pedidos sem resposta; só a resposta do mais novo vale.
@@ -173,12 +206,15 @@ impl CliprdrBackend for Recebimento {
 
     fn on_remote_copy(&mut self, formatos: &[ClipboardFormat]) {
         travar(&self.texto).take();
-        // Vale de novo quando o texto chegar; imagem ou arquivo não se digita.
-        self.kvmd.marcar_copia_do_cliente(false);
+        self.inicial = !std::mem::replace(&mut self.anunciado, true);
         self.ha_texto = formatos
             .iter()
             .any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT);
+        // Imagem ou arquivo não se digita: o Ctrl+V volta a ir para o alvo.
+        // Com texto, o sinalizador só muda quando ele chegar, porque pode ser o
+        // mesmo de antes; um Ctrl+V nesse intervalo não cola o texto velho.
         if !self.ha_texto {
+            self.kvmd.marcar_copia_do_cliente(false);
             return;
         }
         let pedido = ClipboardMessage::SendInitiatePaste(ClipboardFormatId::CF_UNICODETEXT);
@@ -187,6 +223,8 @@ impl CliprdrBackend for Recebimento {
             .is_some_and(|r| r.send(ServerEvent::Clipboard(pedido)).is_ok())
         {
             self.pendentes += 1;
+        } else {
+            self.kvmd.marcar_copia_do_cliente(false);
         }
     }
 
@@ -194,27 +232,39 @@ impl CliprdrBackend for Recebimento {
 
     fn on_format_data_response(&mut self, resposta: FormatDataResponse<'_>) {
         self.pendentes = self.pendentes.saturating_sub(1);
-        if self.pendentes != 0 || !self.ha_texto || resposta.is_error() {
+        if self.pendentes != 0 || !self.ha_texto {
             return;
         }
-        match ler_texto(&resposta) {
-            Ok(texto) if !texto.is_empty() => {
-                let mut resumo = DefaultHasher::new();
+        let lido = (!resposta.is_error()).then(|| ler_texto(&resposta));
+        let mut resumo = DefaultHasher::new();
+        let guardado = match lido {
+            Some(Ok(texto)) if !texto.is_empty() => {
                 texto.hash(&mut resumo);
-                let anterior = travar(&self.visto).replace(resumo.finish());
-                // Ao reconectar, o mesmo texto não passa na frente do que foi
-                // copiado no alvo.
-                let repetido = self.primeiro && anterior == Some(resumo.finish());
-                self.primeiro = false;
-                *travar(&self.texto) = Some(texto);
-                self.kvmd.marcar_copia_do_cliente(!repetido);
+                Guardado::Texto(texto)
             }
-            Ok(_) => {}
-            Err(Recusa::Grande) => warn!(
-                limite = TEXTO_MAXIMO,
-                "texto copiado passa do limite: ignorado por inteiro"
-            ),
-            Err(Recusa::Invalido) => warn!("texto copiado inválido: ignorado"),
+            Some(Err(Recusa::Grande)) => {
+                warn!(
+                    limite = TEXTO_MAXIMO,
+                    "texto copiado passa do limite: ignorado por inteiro"
+                );
+                resposta.data().hash(&mut resumo);
+                Guardado::Grande
+            }
+            outro => {
+                if let Some(Err(Recusa::Invalido)) = outro {
+                    warn!("texto copiado inválido: ignorado");
+                }
+                self.kvmd.marcar_copia_do_cliente(false);
+                return;
+            }
+        };
+        let resumo = resumo.finish();
+        let repetido = travar(&self.visto).replace(resumo) == Some(resumo);
+        *travar(&self.texto) = Some(guardado);
+        // O mesmo texto reanunciado não passa na frente do que foi copiado no
+        // alvo: o sinalizador fica como estava.
+        if !repetido && !self.inicial {
+            self.kvmd.marcar_copia_do_cliente(true);
         }
     }
 
@@ -240,5 +290,90 @@ mod testes {
         // Cabe em UTF-16, mas passa do limite em UTF-8.
         assert_eq!(ler(&"€".repeat(TEXTO_MAXIMO / 2)), Err(Recusa::Grande));
         assert_eq!(ler(&"a".repeat(3 * TEXTO_MAXIMO)), Err(Recusa::Grande));
+    }
+
+    /// Uma conexão nova, ligada a um cliente de mentira.
+    fn conexao(fabrica: &mut Box<dyn CliprdrServerFactory>) -> Box<dyn CliprdrBackend> {
+        let (remetente, receptor) = tokio::sync::mpsc::unbounded_channel();
+        // O canal fica aberto até o fim do teste.
+        std::mem::forget(receptor);
+        fabrica.set_sender(remetente);
+        fabrica.build_cliprdr_backend()
+    }
+
+    fn copiar(conexao: &mut Box<dyn CliprdrBackend>, texto: &str) {
+        conexao.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+        conexao.on_format_data_response(FormatDataResponse::new_unicode_string(texto));
+    }
+
+    fn kvmd() -> Kvmd {
+        let opcoes = crate::kvmd::OpcoesEntrada {
+            rolagem: 4,
+            bitrate: 0,
+            zero_delay: true,
+            teclado: Default::default(),
+            teclado_auto: false,
+            colar_ctrl_v: true,
+        };
+        Kvmd::novo(None, crate::comum::Dimensoes::nova(1920, 1080), opcoes)
+    }
+
+    #[test]
+    fn mesmo_texto_reanunciado_nao_muda_o_sinalizador() {
+        let kvmd = kvmd();
+        let mut fabrica = fabrica(kvmd.clone()).unwrap();
+        let mut c = conexao(&mut fabrica);
+        c.on_remote_copy(&[]);
+        copiar(&mut c, "a");
+        assert!(kvmd.copia_e_do_cliente());
+        // Reanunciado, continua valendo, inclusive antes de o texto chegar.
+        c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+        assert!(kvmd.copia_e_do_cliente());
+        c.on_format_data_response(FormatDataResponse::new_unicode_string("a"));
+        assert!(kvmd.copia_e_do_cliente());
+        // Depois de um Ctrl+C no alvo, continua sendo do alvo.
+        kvmd.marcar_copia_do_cliente(false);
+        copiar(&mut c, "a");
+        assert!(!kvmd.copia_e_do_cliente());
+        copiar(&mut c, "b");
+        assert!(kvmd.copia_e_do_cliente());
+        // Imagem ou arquivo.
+        c.on_remote_copy(&[]);
+        assert!(!kvmd.copia_e_do_cliente());
+    }
+
+    #[test]
+    fn primeiro_anuncio_da_conexao_so_e_guardado() {
+        let kvmd = kvmd();
+        let mut fabrica = fabrica(kvmd.clone()).unwrap();
+        let mut c = conexao(&mut fabrica);
+        copiar(&mut c, "antigo");
+        assert!(!kvmd.copia_e_do_cliente());
+        // Recopiar o mesmo texto também não conta.
+        copiar(&mut c, "antigo");
+        assert!(!kvmd.copia_e_do_cliente());
+        copiar(&mut c, "novo");
+        assert!(kvmd.copia_e_do_cliente());
+        drop(c);
+        // Um primeiro anúncio sem texto encerra o "primeiro".
+        let mut c = conexao(&mut fabrica);
+        assert!(!kvmd.copia_e_do_cliente());
+        c.on_remote_copy(&[]);
+        copiar(&mut c, "outro");
+        assert!(kvmd.copia_e_do_cliente());
+    }
+
+    #[test]
+    fn texto_grande_nao_deixa_o_ctrl_v_ir_para_o_alvo() {
+        let kvmd = kvmd();
+        let mut fabrica = fabrica(kvmd.clone()).unwrap();
+        let mut c = conexao(&mut fabrica);
+        c.on_remote_copy(&[]);
+        copiar(&mut c, &"a".repeat(TEXTO_MAXIMO + 1));
+        assert!(kvmd.copia_e_do_cliente());
+        // Muito maior, recusado antes de decodificar.
+        kvmd.marcar_copia_do_cliente(false);
+        copiar(&mut c, &"b".repeat(3 * TEXTO_MAXIMO));
+        assert!(kvmd.copia_e_do_cliente());
     }
 }

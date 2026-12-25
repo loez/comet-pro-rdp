@@ -153,6 +153,11 @@ reinstalação; a configuração e as senhas ficam como estão. A versão que es
 ar passa a ser a guardada (rodar de novo desfaz a volta) e é restaurada sozinha se
 a antiga não subir. Se nenhuma versão anterior foi guardada, avisa e não muda nada.
 
+Como a configuração fica, uma versão anterior pode recusar o que não conhece:
+antes de reverter, apague de `/etc/kvmd/user/rdp/config` as linhas `colar` e
+`zero-delay` e troque `teclado = auto` por `us-intl` ou `abnt2`. Reinstalar sem
+`--atualizar` grava a configuração de novo: as linhas postas à mão se perdem.
+
 > [!IMPORTANT]
 > **Uma atualização de firmware do Comet pode apagar a instalação** (e a sua chave
 > SSH). Depois de atualizar o firmware, confira o serviço (veja
@@ -190,6 +195,17 @@ Ctrl+V também cola o texto do seu computador. Vale a última cópia: se você
 copiou no seu computador, o texto é digitado; se usou Ctrl+C ou Ctrl+X dentro
 da sessão, o Ctrl+V cola o do computador controlado. Copiar lá pelo botão
 direito não é percebido.
+
+- O que já estava copiado antes de conectar não conta para o Ctrl+V: cole com
+  Ctrl+Alt+Insert (ou Ctrl+Alt+Shift+V), ou copie outro texto.
+- Copiar de novo o mesmo texto que o anterior não conta como cópia nova, nem o
+  que já estava copiado ao conectar. Se o Ctrl+V colar o do computador
+  controlado, use Ctrl+Alt+Insert ou copie antes um texto diferente.
+- Texto acima de 4096 bytes: o Ctrl+V não cola nada, e o log avisa. Depois de
+  copiar uma imagem ou um arquivo, que não são transferidos, o Ctrl+V vai para o
+  computador controlado.
+- Enquanto o texto é digitado, o Ctrl não chega ao computador controlado, e as
+  teclas apertadas com ele são ignoradas; Ctrl+V ou Ctrl+Alt+Insert cancelam.
 
 ### Zero delay
 
@@ -353,7 +369,8 @@ computador controlado. Detalhes:
 - Se a rede do cliente cair por mais de uns 20 a 30 segundos, a sessão é
   encerrada e é preciso reconectar.
 - Numa rede mais lenta que o bitrate do vídeo, a imagem ainda pula; o bitrate
-  não se adapta.
+  não se adapta. Com `bitrate` na configuração, ele é reaplicado quando o sinal
+  de vídeo volta, por cima de uma escolha feita na interface Web.
 - Uma dependência (`picky-krb`) vai como cópia corrigida em
   `servidor-rdp/vendor/` até sair uma versão com a correção.
 - Se o `iptables` faltar ou falhar, o serviço sobe mesmo assim, sem o filtro.
