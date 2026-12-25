@@ -14,6 +14,7 @@ use ironrdp_server::{
     GfxServerHandle, RdpServerDisplay, RdpServerDisplayUpdates, ServerEvent, ServerEventSender,
     ServerResult,
 };
+use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -46,6 +47,8 @@ type Remetente = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
 
 pub struct Grafico {
     remetente: Remetente,
+    /// Acorda o envio quando o cliente confirma um quadro.
+    confirmado: Arc<Notify>,
 }
 
 impl ServerEventSender for Grafico {
@@ -56,11 +59,16 @@ impl ServerEventSender for Grafico {
 
 impl GfxServerFactory for Grafico {
     fn build_gfx_handler(&self, _ctx: GfxContext) -> Box<dyn GraphicsPipelineHandler> {
-        Box::new(Negociacao)
+        Box::new(Negociacao {
+            confirmado: Arc::clone(&self.confirmado),
+        })
     }
 }
 
-struct Negociacao;
+#[derive(Default)]
+struct Negociacao {
+    confirmado: Arc<Notify>,
+}
 
 impl GraphicsPipelineHandler for Negociacao {
     fn capabilities_advertise(&mut self, pdu: &CapabilitiesAdvertisePdu) {
@@ -74,10 +82,17 @@ impl GraphicsPipelineHandler for Negociacao {
     fn max_frames_in_flight(&self) -> u32 {
         EM_VOO
     }
+
+    fn on_frame_ack(&mut self, _quadro: u32, _fila: u32, _decodificados: u32) {
+        // Chamado com o cadeado do canal gráfico preso: só avisar.
+        self.confirmado.notify_one();
+    }
 }
 
 pub struct Tela {
     remetente: Remetente,
+    /// Um só para todas as conexões: há uma sessão por vez.
+    confirmado: Arc<Notify>,
     fonte: Arc<dyn FonteVideo>,
     dimensoes: Dimensoes,
     ocultar_ponteiro: bool,
@@ -89,11 +104,14 @@ pub fn criar_video(
     ocultar_ponteiro: bool,
 ) -> (Grafico, Tela) {
     let remetente = Remetente::default();
+    let confirmado = Arc::<Notify>::default();
     let grafico = Grafico {
         remetente: Arc::clone(&remetente),
+        confirmado: Arc::clone(&confirmado),
     };
     let tela = Tela {
         remetente,
+        confirmado,
         fonte,
         dimensoes,
         ocultar_ponteiro,
@@ -121,6 +139,7 @@ impl RdpServerDisplay for Tela {
                         remetente: Arc::clone(&self.remetente),
                         dimensoes: self.dimensoes.clone(),
                         suprimido: Arc::clone(&ctx.display_suppressed),
+                        confirmado: Arc::clone(&self.confirmado),
                     };
                     info!("vídeo iniciado");
                     tarefa = Some((tokio::spawn(envio.transmitir(fluxo)), Instant::now()));
@@ -274,6 +293,7 @@ struct Envio {
     remetente: Remetente,
     dimensoes: Dimensoes,
     suprimido: Arc<std::sync::atomic::AtomicBool>,
+    confirmado: Arc<Notify>,
 }
 
 /// Quanto pode estar a caminho: o suficiente para não parar a 60 fps enquanto
@@ -439,6 +459,8 @@ impl Envio {
                         return;
                     }
                 },
+                // Uma confirmação abre a janela: envia sem esperar o relógio.
+                _ = self.confirmado.notified() => None,
                 _ = relogio.tick() => None,
             };
             estado.suprimir(self.suprimido.load(Ordering::Relaxed), &fluxo.idr);
@@ -599,6 +621,9 @@ impl Envio {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use ironrdp_dvc::DvcProcessor as _;
+    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, FrameAcknowledgePdu, GfxPdu, QueueDepth};
+    use ironrdp_egfx::server::GraphicsPipelineServer;
 
     /// O que a sessão faz, em tempo simulado: fonte a 60 fps, um enlace com
     /// `ida_e_volta` e `banda` (bytes/s) e um cliente que confirma na hora.
@@ -761,7 +786,7 @@ mod testes {
     #[tokio::test]
     async fn panico_no_envio_desconecta_o_cliente() {
         let grafico: GfxServerHandle = Arc::new(Mutex::new(
-            ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao)),
+            ironrdp_egfx::server::GraphicsPipelineServer::new(Box::<Negociacao>::default()),
         ));
         // Cadeado envenenado: o primeiro `unwrap` da tarefa entra em pânico.
         let alvo = Arc::clone(&grafico);
@@ -776,6 +801,7 @@ mod testes {
             remetente: Arc::new(Mutex::new(Some(eventos))),
             dimensoes: Dimensoes::nova(1920, 1080),
             suprimido: Arc::default(),
+            confirmado: Arc::default(),
         };
         let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
         let fluxo = FluxoVideo {
@@ -799,7 +825,10 @@ mod testes {
         use ironrdp_dvc::DvcProcessor as _;
         use ironrdp_egfx::pdu::{CapabilitiesV107Flags, GfxPdu};
 
-        let mut servidor = ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao));
+        let mut servidor =
+            ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao {
+                confirmado: Arc::default(),
+            }));
         let anuncio = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(&[
             CapabilitySet::V10_7 {
                 flags: CapabilitiesV107Flags::empty(),
@@ -822,6 +851,7 @@ mod testes {
             remetente: Arc::new(Mutex::new(Some(eventos))),
             dimensoes: Dimensoes::nova(1920, 1080),
             suprimido: Arc::clone(&suprimido),
+            confirmado: Arc::default(),
         };
         let (quadros, recepcao) = tokio::sync::mpsc::channel(1);
         let pedido = crate::video::PedidoIdr::default();
@@ -858,6 +888,67 @@ mod testes {
         quadros.send(quadro(true)).await.unwrap();
         passo().await;
         assert!(matches!(recebidos.try_recv(), Ok(ServerEvent::Egfx(_))));
+        tarefa.abort();
+    }
+
+    /// Uma mensagem do cliente no canal gráfico.
+    fn do_cliente(grafico: &GfxServerHandle, pdu: GfxPdu) {
+        let dados = ironrdp_core::encode_vec(&pdu).unwrap();
+        grafico.lock().unwrap().process(1, &dados).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirmacao_libera_o_proximo_quadro_sem_esperar_o_relogio() {
+        let confirmado = Arc::<Notify>::default();
+        let grafico: GfxServerHandle = Arc::new(Mutex::new(GraphicsPipelineServer::new(Box::new(
+            Negociacao {
+                confirmado: Arc::clone(&confirmado),
+            },
+        ))));
+        grafico.lock().unwrap().start(1).unwrap();
+        let capacidades = CapabilitiesAdvertisePdu::from_typed(&[CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::AVC420_ENABLED,
+        }]);
+        do_cliente(&grafico, GfxPdu::CapabilitiesAdvertise(capacidades));
+        let (eventos, mut recebidos) = tokio::sync::mpsc::unbounded_channel();
+        let envio = Envio {
+            grafico: Arc::clone(&grafico),
+            remetente: Arc::new(Mutex::new(Some(eventos))),
+            dimensoes: Dimensoes::nova(64, 64),
+            suprimido: Arc::default(),
+            confirmado,
+        };
+        let (quadros, recepcao) = tokio::sync::mpsc::channel(16);
+        // Cinco quadros além da janela, que ficam na fila.
+        for i in 0..EM_VOO + 5 {
+            let quadro = Quadro {
+                dados: vec![0, 0, 0, 1, if i == 0 { 0x65 } else { 0x41 }, 0],
+                idr: i == 0,
+                largura: 64,
+                altura: 64,
+            };
+            quadros.try_send(quadro).unwrap();
+        }
+        let tarefa = tokio::spawn(envio.transmitir(FluxoVideo {
+            quadros: recepcao,
+            idr: Default::default(),
+        }));
+        let ms = Duration::from_millis;
+        // Uma confirmação em cada fase do relógio de 5 ms.
+        for quadro in 0..5 {
+            tokio::time::sleep(ms(11)).await;
+            while recebidos.try_recv().is_ok() {}
+            assert_eq!(grafico.lock().unwrap().frames_in_flight(), EM_VOO);
+            let antes = tokio::time::Instant::now();
+            let confirmacao = FrameAcknowledgePdu {
+                queue_depth: QueueDepth::Unavailable,
+                frame_id: quadro,
+                total_frames_decoded: quadro + 1,
+            };
+            do_cliente(&grafico, GfxPdu::FrameAcknowledge(confirmacao));
+            assert!(matches!(recebidos.recv().await, Some(ServerEvent::Egfx(_))));
+            assert_eq!(antes.elapsed(), Duration::ZERO, "confirmação {quadro}");
+        }
         tarefa.abort();
     }
 
