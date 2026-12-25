@@ -191,6 +191,23 @@ copiou no seu computador, o texto é digitado; se usou Ctrl+C ou Ctrl+X dentro
 da sessão, o Ctrl+V cola o do computador controlado. Copiar lá pelo botão
 direito não é percebido.
 
+### Zero delay
+
+A cada conexão o servidor liga o ajuste `zero_delay` do streamer (a "resposta
+rápida" da interface Web, em oposição à "exibição suave"). Para desativar, ponha
+`zero-delay = nao` em `/etc/kvmd/user/rdp/config` (o padrão é `sim`) e reinicie o
+serviço (`/etc/kvmd/user/scripts/S99rdp restart`).
+
+- O ajuste é do aparelho: vale também para a interface Web do Comet, e continua
+  depois que você desconecta, até o Comet reiniciar. Uma escolha feita na Web
+  vale até a próxima conexão RDP.
+- Quando o valor muda, o `kvmd` reinicia o streamer e o vídeo pisca uma vez. No
+  Comet Pro de fábrica ele vem desligado, então espere isso na primeira conexão
+  depois de cada boot. Com o valor já igual, nada acontece.
+- O efeito (latência ganha, fluidez perdida) não foi medido.
+- Versões anteriores do servidor recusam a chave: apague a linha antes de usar
+  `--reverter`.
+
 ### Layout de teclado
 
 O terceiro argumento do instalador diz ao servidor qual layout o **computador
@@ -306,7 +323,7 @@ do aparelho, o script avisa e exige confirmação digitada; depois disso o acess
 SSH passa a ser só por senha.
 
 Não é desfeito: os ajustes do `kvmd` feitos a cada conexão (modo do mouse, vídeo
-WebRTC, bitrate; reinicie o Comet e ajuste na interface Web, sendo 2000 kbps o
+WebRTC, bitrate, zero delay; reinicie o Comet e ajuste na interface Web, sendo 2000 kbps o
 bitrate de fábrica), o EDID que você tiver escolhido e o layout de teclado do
 computador controlado. Detalhes:
 [servidor-rdp/LEIAME.md](https://github.com/loez/comet-pro-rdp/blob/main/servidor-rdp/LEIAME.md#desinstalar).

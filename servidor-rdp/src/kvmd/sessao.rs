@@ -139,6 +139,13 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
         let mut caminhos = vec![
             "/hid/set_params?mouse_output=usb".to_owned(),
             "/streamer/set_params?gl_webrtc=0".to_owned(),
+            // Só aqui: o kvmd guarda o valor e o repassa a cada partida do
+            // streamer. Repetir depois desfaria a escolha feita na web e
+            // reiniciaria o vídeo; um valor igual ao atual é ignorado.
+            format!(
+                "/streamer/set_params?zero_delay={}",
+                u8::from(kvmd.opcoes().zero_delay)
+            ),
         ];
         if kvmd.opcoes().bitrate > 0 {
             caminhos.push(format!(

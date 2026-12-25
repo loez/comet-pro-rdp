@@ -29,6 +29,9 @@ pub struct OpcoesEntrada {
     pub rolagem: u8,
     /// Taxa do H.264 pedida ao kvmd, em kbit/s; `0` não altera.
     pub bitrate: u32,
+    /// `zero_delay` do streamer, pedido ao abrir a sessão. Mudar o valor faz o
+    /// kvmd reiniciar o streamer.
+    pub zero_delay: bool,
     /// Layout do computador controlado.
     pub teclado: Teclado,
     /// Usa o layout que o cliente RDP informar; `teclado` vale quando ele não
@@ -385,6 +388,7 @@ mod testes {
             let opcoes = OpcoesEntrada {
                 rolagem: 4,
                 bitrate: 0,
+                zero_delay: true,
                 teclado: Teclado::UsInternacional,
                 teclado_auto,
                 colar_ctrl_v: false,
@@ -409,6 +413,7 @@ mod testes {
         let opcoes = OpcoesEntrada {
             rolagem: 4,
             bitrate: 0,
+            zero_delay: true,
             teclado: Default::default(),
             teclado_auto: false,
             colar_ctrl_v: false,

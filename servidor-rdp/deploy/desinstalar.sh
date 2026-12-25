@@ -346,8 +346,8 @@ no_comet executar || resultado=$?
 cat <<'FIM'
 
 Não foram alterados (são ajustes seus ou do aparelho). Para voltar, se quiser:
-  - Ajustes do kvmd feitos a cada conexão (bitrate, vídeo WebRTC nativo, modo
-    do mouse): reinicie o Comet e escolha o que quiser na interface Web. O
+  - Ajustes do kvmd feitos a cada conexão (bitrate, zero delay, vídeo WebRTC nativo,
+    modo do mouse): reinicie o Comet e escolha o que quiser na interface Web. O
     bitrate de fábrica é 2000 kbps.
   - Nuvem GL: religue na interface Web do Comet, se quiser usá-la de novo.
   - EDID: escolha outro na interface Web do Comet.

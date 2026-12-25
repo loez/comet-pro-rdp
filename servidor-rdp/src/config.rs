@@ -25,6 +25,8 @@ chaves (as mesmas no arquivo):
   ponteiro      oculto | padrao (padrão oculto)
   rolagem       unidades por clique da roda (padrão 4)
   bitrate       kbit/s pedidos ao kvmd (padrão 10000; 0 não altera)
+  zero-delay    sim (padrão) | nao: \"resposta rápida\" do vídeo no kvmd; vale
+                também para a web do Comet
   colar         atalho (padrão) | ctrl-v (o Ctrl+V também cola o do cliente)
   teclado       layout do computador controlado: abnt2 (padrão) | us-intl | auto (o do cliente)
   need-ustreamer  arquivo que mantém o streamer ligado (só com memsink)";
@@ -44,6 +46,7 @@ pub struct Config {
     pub ocultar_ponteiro: bool,
     pub rolagem: u8,
     pub bitrate: u32,
+    pub zero_delay: bool,
     pub need_ustreamer: Option<PathBuf>,
     pub teclado: Teclado,
     pub teclado_auto: bool,
@@ -82,6 +85,7 @@ impl Config {
         let (mut fps, mut certificado, mut audio) = (60, PathBuf::from("certificado"), Vec::new());
         let (mut ocultar_ponteiro, mut rolagem) = (true, 4);
         let (mut bitrate, mut need_ustreamer) = (10_000, None);
+        let mut zero_delay = true;
         let mut teclado = Teclado::default();
         let mut teclado_auto = false;
         let mut colar_ctrl_v = false;
@@ -108,6 +112,13 @@ impl Config {
                 }
                 "rolagem" => rolagem = valor.parse().context("rolagem inválida")?,
                 "bitrate" => bitrate = valor.parse().context("bitrate inválido")?,
+                "zero-delay" => {
+                    zero_delay = match valor.as_str() {
+                        "sim" => true,
+                        "nao" => false,
+                        _ => bail!("zero-delay inválido: {valor}"),
+                    }
+                }
                 "colar" => {
                     colar_ctrl_v = match valor.as_str() {
                         "atalho" => false,
@@ -182,6 +193,7 @@ impl Config {
             ocultar_ponteiro,
             rolagem,
             bitrate,
+            zero_delay,
             need_ustreamer,
             teclado,
             teclado_auto,
@@ -234,6 +246,15 @@ mod testes {
                 senha_propria: None
             }
         ));
+    }
+
+    #[test]
+    fn zero_delay_vem_ligado() {
+        let ler = |v: &[&str]| Config::ler(&args(v), Some("x".into()));
+        assert!(ler(&[]).unwrap().zero_delay);
+        assert!(ler(&["--zero-delay", "sim"]).unwrap().zero_delay);
+        assert!(!ler(&["--zero-delay", "nao"]).unwrap().zero_delay);
+        assert!(ler(&["--zero-delay", "0"]).is_err());
     }
 
     #[test]

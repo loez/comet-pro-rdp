@@ -73,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         OpcoesEntrada {
             rolagem: config.rolagem,
             bitrate: config.bitrate,
+            zero_delay: config.zero_delay,
             teclado: config.teclado,
             teclado_auto: config.teclado_auto,
             colar_ctrl_v: config.colar_ctrl_v,

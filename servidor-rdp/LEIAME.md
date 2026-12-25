@@ -41,6 +41,22 @@ texto do cliente, valendo a última cópia: depois de copiar no cliente, ele é
 digitado; depois de um Ctrl+C ou Ctrl+X na sessão, o Ctrl+V vai para o
 computador controlado. Copiar lá pelo botão direito não é percebido.
 
+O `zero-delay` (padrão `sim`) é pedido ao `kvmd` a cada conexão: é a "resposta
+rápida" do vídeo na interface Web, e com `nao` fica a "exibição suave". Para
+desativar, ponha `zero-delay = nao` em `/etc/kvmd/user/rdp/config` e reinicie o
+serviço (`/etc/kvmd/user/scripts/S99rdp restart`).
+
+- O ajuste é do aparelho: vale também para a interface Web do Comet, e continua
+  depois de sair do RDP, até o Comet reiniciar.
+- Uma troca feita na Web vale até a próxima conexão RDP, que reaplica a
+  configuração.
+- Quando o valor muda, o `kvmd` reinicia o streamer e o vídeo pisca uma vez. No
+  Comet Pro o de fábrica é desligado, então isso tende a ocorrer na primeira
+  conexão depois de cada boot. Com o valor já igual, nada acontece.
+- O efeito (latência ganha, fluidez perdida) não foi medido.
+- Uma versão anterior do servidor não conhece a chave: apague a linha antes de
+  usar `--reverter`.
+
 No computador controlado: saída em 1080p60 (no Comet, EDID
 "1920x1080/ASUS/60Hz") e, se as cores saírem lavadas, RGB completo (0-255).
 
@@ -96,9 +112,10 @@ o script avisa e exige que se digite `REMOVER`, mesmo com `--sim`.
 
 O desinstalador não desfaz o resto. Para voltar, se quiser:
 
-- Ajustes do kvmd feitos a cada conexão (bitrate, `gl_webrtc`, `mouse_output`,
-  `/tmp/need_ustreamer`): reinicie o Comet e escolha o que quiser na interface
-  Web. O bitrate de fábrica é 2000 kbps.
+- Ajustes do kvmd feitos a cada conexão (bitrate, `zero_delay`, `gl_webrtc`,
+  `mouse_output`, `/tmp/need_ustreamer`): reinicie o Comet e escolha o que
+  quiser na interface Web. O bitrate de fábrica é 2000 kbps, e o `zero_delay`
+  vem desligado no Comet Pro.
 - Nuvem GL e EDID: na interface Web do Comet.
 - Layout de teclado: no sistema do computador controlado.
 

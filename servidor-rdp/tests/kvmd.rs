@@ -63,12 +63,17 @@ impl Falso {
     }
 
     fn kvmd_com_taxa(&self, bitrate: u32) -> Kvmd {
+        self.kvmd_com(bitrate, true)
+    }
+
+    fn kvmd_com(&self, bitrate: u32, zero_delay: bool) -> Kvmd {
         Kvmd::novo(
             Some(self.socket()),
             Dimensoes::nova(1920, 1080),
             OpcoesEntrada {
                 rolagem: 4,
                 bitrate,
+                zero_delay,
                 teclado: Default::default(),
                 teclado_auto: false,
                 colar_ctrl_v: false,
@@ -200,6 +205,7 @@ async fn respostas_do_login() {
         OpcoesEntrada {
             rolagem: 4,
             bitrate: 0,
+            zero_delay: true,
             teclado: Default::default(),
             teclado_auto: false,
             colar_ctrl_v: false,
@@ -219,9 +225,10 @@ async fn entrada_ponta_a_ponta_e_saida_solta_tudo() {
     let ws = &falso.esperar("ws_aberto", 1).await[0];
     assert_eq!(ws["consulta"], json!({"stream": "1"}));
     assert_eq!(ws["agente"], "comet-rdp");
-    let ajustes = falso.esperar("set_params", 2).await;
+    let ajustes = falso.esperar("set_params", 3).await;
     assert_eq!(ajustes[0]["consulta"], json!({"mouse_output": "usb"}));
     assert_eq!(ajustes[1]["consulta"], json!({"gl_webrtc": "0"}));
+    assert_eq!(ajustes[2]["consulta"], json!({"zero_delay": "1"}));
     // O ping do servidor é respondido porque o socket é lido sempre.
     falso.esperar("pong", 1).await;
 
@@ -259,17 +266,33 @@ async fn taxa_e_reaplicada_quando_a_fonte_volta() {
             .filter_map(|v| v["consulta"]["h264_bitrate"].as_str().map(str::to_owned))
             .collect()
     };
-    // Pedido inicial, mais "gl_webrtc" e "mouse_output".
-    falso.esperar("set_params", 3).await;
+    // Pedido inicial, mais "zero_delay", "gl_webrtc" e "mouse_output".
+    falso.esperar("set_params", 4).await;
     assert_eq!(taxas(), ["20000"]);
 
     falso.controle("/_/fonte?online=0").await;
     falso.controle("/_/fonte?online=1").await;
     // Estado repetido não reagenda nem repete os pedidos.
     falso.controle("/_/fonte?online=1").await;
-    falso.esperar("set_params", 5).await;
+    falso.esperar("set_params", 6).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(taxas(), ["20000", "19999", "20000"]);
+    // O kvmd guarda o zero_delay: a volta do sinal não o repete.
+    let pedidos = falso.de_tipo("set_params");
+    let com_zero_delay = pedidos
+        .iter()
+        .filter(|v| !v["consulta"]["zero_delay"].is_null());
+    assert_eq!(com_zero_delay.count(), 1);
+    kvmd.sair().await;
+}
+
+#[tokio::test]
+async fn zero_delay_pode_ser_desativado() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd_com(0, false);
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    let ajustes = falso.esperar("set_params", 3).await;
+    assert_eq!(ajustes[2]["consulta"], json!({"zero_delay": "0"}));
     kvmd.sair().await;
 }
 
