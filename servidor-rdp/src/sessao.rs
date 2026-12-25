@@ -332,6 +332,8 @@ struct Estado {
     parametros: ParameterSets,
     superficie: Option<(u16, u16, u16)>,
     esperando_idr: bool,
+    /// Janela do cliente minimizada: nada é guardado nem pedido à fonte.
+    suprimido: bool,
     descartados: u64,
     medidor: Medidor,
 }
@@ -346,6 +348,9 @@ impl Estado {
         self.vencer(agora, pedir_idr);
         let unidade = AccessUnit::parse(&quadro.dados);
         self.parametros.update(&unidade);
+        if self.suprimido {
+            return;
+        }
         if self.esperando_idr {
             if !quadro.idr {
                 self.descartados += 1;
@@ -364,6 +369,19 @@ impl Estado {
             return;
         }
         self.fila.push_back((quadro, agora));
+    }
+
+    /// Acompanha a minimização da janela. Na volta pede o IDR de imediato.
+    fn suprimir(&mut self, suprimido: bool, pedir_idr: &crate::video::PedidoIdr) {
+        if std::mem::replace(&mut self.suprimido, suprimido) == suprimido {
+            return;
+        }
+        if suprimido {
+            self.fila.clear();
+            self.esperando_idr = true;
+        } else {
+            pedir_idr.pedir();
+        }
     }
 
     /// Desiste da fila se o quadro da frente esperou demais.
@@ -403,6 +421,7 @@ impl Envio {
             parametros: ParameterSets::default(),
             superficie: None,
             esperando_idr: true,
+            suprimido: false,
             descartados: 0,
             medidor: Medidor::novo(inicio),
         };
@@ -411,22 +430,24 @@ impl Envio {
         fluxo.idr.pedir();
 
         loop {
-            tokio::select! {
+            let recebido = tokio::select! {
                 quadro = fluxo.quadros.recv() => match quadro {
-                    Some(quadro) => {
-                        if let Some(silencio) = estado.medidor.recebido(Instant::now()) {
-                            info!(segundos = silencio.as_secs(), "os quadros voltaram");
-                        }
-                        estado.enfileirar(quadro, Instant::now(), &fluxo.idr);
-                        estado.medidor.fila_maxima = estado.medidor.fila_maxima.max(estado.fila.len());
-                    }
+                    Some(quadro) => Some(quadro),
                     None => {
                         warn!("a fonte de vídeo encerrou");
                         self.desconectar("fonte de vídeo encerrada");
                         return;
                     }
                 },
-                _ = relogio.tick() => {}
+                _ = relogio.tick() => None,
+            };
+            estado.suprimir(self.suprimido.load(Ordering::Relaxed), &fluxo.idr);
+            if let Some(quadro) = recebido {
+                if let Some(silencio) = estado.medidor.recebido(Instant::now()) {
+                    info!(segundos = silencio.as_secs(), "os quadros voltaram");
+                }
+                estado.enfileirar(quadro, Instant::now(), &fluxo.idr);
+                estado.medidor.fila_maxima = estado.medidor.fila_maxima.max(estado.fila.len());
             }
             if !self.escoar(&mut estado, &fluxo, inicio) {
                 return;
@@ -481,11 +502,7 @@ impl Envio {
                 self.desconectar("cliente sem AVC420");
                 return false;
             }
-            if self.suprimido.load(Ordering::Relaxed) {
-                // Janela minimizada: retoma por um IDR quando voltar.
-                if !estado.esperando_idr {
-                    estado.ressincronizar(&fluxo.idr);
-                }
+            if estado.suprimido {
                 return true;
             }
             let antes = Instant::now().checked_sub(SEM_RESPOSTA);
@@ -599,6 +616,7 @@ mod testes {
             parametros: ParameterSets::default(),
             superficie: None,
             esperando_idr: true,
+            suprimido: false,
             descartados: 0,
             medidor: Medidor::novo(inicio),
         };
@@ -718,6 +736,7 @@ mod testes {
             parametros: ParameterSets::default(),
             superficie: None,
             esperando_idr: true,
+            suprimido: false,
             descartados: 0,
             medidor: Medidor::novo(t),
         };
@@ -773,6 +792,73 @@ mod testes {
             Ok(ServerEvent::Disconnect(_))
         ));
         assert!(!grafico.is_poisoned());
+    }
+
+    /// Canal gráfico já negociado com um cliente que aceita AVC420.
+    fn grafico_pronto() -> GfxServerHandle {
+        use ironrdp_dvc::DvcProcessor as _;
+        use ironrdp_egfx::pdu::{CapabilitiesV107Flags, GfxPdu};
+
+        let mut servidor = ironrdp_egfx::server::GraphicsPipelineServer::new(Box::new(Negociacao));
+        let anuncio = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(&[
+            CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::empty(),
+            },
+        ]));
+        servidor.start(1).unwrap();
+        servidor
+            .process(1, &ironrdp_core::encode_vec(&anuncio).unwrap())
+            .unwrap();
+        assert!(servidor.is_ready() && servidor.supports_avc420());
+        Arc::new(Mutex::new(servidor))
+    }
+
+    #[tokio::test]
+    async fn janela_minimizada_nao_pede_idr_ate_voltar() {
+        let suprimido = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (eventos, mut recebidos) = tokio::sync::mpsc::unbounded_channel();
+        let envio = Envio {
+            grafico: grafico_pronto(),
+            remetente: Arc::new(Mutex::new(Some(eventos))),
+            dimensoes: Dimensoes::nova(1920, 1080),
+            suprimido: Arc::clone(&suprimido),
+        };
+        let (quadros, recepcao) = tokio::sync::mpsc::channel(1);
+        let pedido = crate::video::PedidoIdr::default();
+        let tarefa = tokio::spawn(envio.transmitir(FluxoVideo {
+            quadros: recepcao,
+            idr: pedido.clone(),
+        }));
+        let quadro = |idr| Quadro {
+            dados: vec![0, 0, 0, 1, if idr { 0x65 } else { 0x41 }, 0x88],
+            idr,
+            largura: 1920,
+            altura: 1080,
+        };
+        let passo = || tokio::time::sleep(Duration::from_millis(20));
+        passo().await;
+        pedido.tomar(); // o do começo da sessão
+
+        // Uma fonte que atende cada pedido no quadro seguinte.
+        let mut pedidos = 0;
+        let mut idr = true;
+        for _ in 0..20 {
+            quadros.send(quadro(idr)).await.unwrap();
+            passo().await;
+            idr = pedido.tomar();
+            pedidos += u32::from(idr);
+        }
+        assert_eq!(pedidos, 0, "IDR pedido com a janela minimizada");
+
+        // Na volta o pedido sai sem esperar o próximo quadro da fonte.
+        suprimido.store(false, Ordering::Relaxed);
+        passo().await;
+        assert!(pedido.tomar(), "a janela voltou e nenhum IDR foi pedido");
+        assert!(recebidos.try_recv().is_err());
+        quadros.send(quadro(true)).await.unwrap();
+        passo().await;
+        assert!(matches!(recebidos.try_recv(), Ok(ServerEvent::Egfx(_))));
+        tarefa.abort();
     }
 
     #[test]
