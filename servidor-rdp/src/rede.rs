@@ -7,6 +7,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::Sleep;
 use tracing::warn;
+
+use crate::trafego::{Trafego, Trafegos};
 
 /// Escrita sem nenhum avanço por este tempo encerra a conexão.
 const PRAZO_ESCRITA: Duration = Duration::from_secs(30);
@@ -31,6 +34,7 @@ const SONDAS: u32 = 3;
 /// Ouve no endereço do RDP e prepara cada socket aceito.
 pub struct Fonte {
     ouvinte: TcpListener,
+    trafegos: Option<Trafegos>,
 }
 
 impl Fonte {
@@ -45,7 +49,14 @@ impl Fonte {
         socket.bind(endereco)?;
         Ok(Self {
             ouvinte: socket.listen(1024)?,
+            trafegos: None,
         })
+    }
+
+    /// Registra o que cada cliente envia, para o limite de tentativas.
+    pub fn observando(mut self, trafegos: Trafegos) -> Self {
+        self.trafegos = Some(trafegos);
+        self
     }
 
     pub fn endereco(&self) -> io::Result<SocketAddr> {
@@ -88,11 +99,9 @@ impl ConnectionSource for Fonte {
         };
         ajustar(&fluxo);
         let local = fluxo.local_addr();
-        let mut chegada = IncomingConnection::new(
-            ComPrazo::novo(fluxo, PRAZO_ESCRITA),
-            TransportTls::Managed,
-            Some(par),
-        );
+        let mut fluxo = ComPrazo::novo(fluxo, PRAZO_ESCRITA);
+        fluxo.trafego = self.trafegos.as_ref().map(|t| t.abrir(par));
+        let mut chegada = IncomingConnection::new(fluxo, TransportTls::Managed, Some(par));
         if let Ok(local) = local {
             chegada = chegada.with_local_addr(local);
         }
@@ -107,6 +116,7 @@ pub struct ComPrazo<S> {
     /// Corre enquanto a escrita está parada.
     espera: Option<Pin<Box<Sleep>>>,
     vencido: bool,
+    trafego: Option<Arc<Trafego>>,
 }
 
 impl<S> ComPrazo<S> {
@@ -116,6 +126,7 @@ impl<S> ComPrazo<S> {
             prazo,
             espera: None,
             vencido: false,
+            trafego: None,
         }
     }
 
@@ -130,7 +141,19 @@ impl<S: AsyncRead + Unpin> AsyncRead for ComPrazo<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.interno).poll_read(cx, buf)
+        let (antes, cabia) = (buf.filled().len(), buf.remaining() > 0);
+        let resultado = Pin::new(&mut self.interno).poll_read(cx, buf);
+        if let Some(trafego) = &self.trafego {
+            match &resultado {
+                Poll::Ready(Ok(())) if buf.filled().len() > antes => {
+                    trafego.recebeu(&buf.filled()[antes..]);
+                }
+                Poll::Ready(Ok(())) if cabia => trafego.encerrou(),
+                Poll::Ready(Err(_)) => trafego.encerrou(),
+                _ => {}
+            }
+        }
+        resultado
     }
 }
 

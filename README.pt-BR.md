@@ -311,7 +311,8 @@ computador controlado. Detalhes:
   servidor na primeira conexão.
 - Há limite de tentativas: 5 falhas em 10 minutos bloqueiam um endereço por 10
   minutos, e 30 no total bloqueiam todos. Quem já está na sua rede pode usar
-  isso para impedir o seu acesso por um tempo.
+  isso para impedir o seu acesso por um tempo. Desistir da conexão antes de
+  enviar a senha não conta.
 - Use no RDP uma senha que não seja usada em nenhum outro lugar.
 - Achou uma falha? Relate em particular: veja [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md#português).
 

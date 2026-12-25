@@ -111,7 +111,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut fonte = rede::Fonte::ouvir(config.escutar)
-        .with_context(|| format!("ouvindo em {}", config.escutar))?;
+        .with_context(|| format!("ouvindo em {}", config.escutar))?
+        .observando(login.trafegos);
     info!(endereco = %config.escutar, modo = if nla { "nla" } else { "tls" }, "aguardando clientes");
     let mut terminar = signal(SignalKind::terminate())?;
     tokio::select! {

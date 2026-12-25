@@ -16,6 +16,7 @@ use ironrdp_server::{
 use tracing::{debug, info, warn};
 
 use crate::kvmd::{Kvmd, ResultadoLogin};
+use crate::trafego::{Trafego, Trafegos};
 
 #[derive(Debug, Clone)]
 pub enum Modo {
@@ -33,6 +34,8 @@ pub struct Login {
     /// Presente no modo TLS. No modo NLA o IronRDP confere a senha própria.
     pub validador: Option<Arc<dyn CredentialValidator>>,
     pub conexoes: Box<dyn ConnectionHandler>,
+    /// Preenchido pela [`crate::rede::Fonte`]. Sem isso, toda falha conta.
+    pub trafegos: Trafegos,
 }
 
 /// Janela em que as falhas contam.
@@ -189,11 +192,16 @@ struct Conexoes {
     estado: Compartilhado,
     /// Endereço da sessão que chegou a ser estabelecida, para o log do fim.
     sessao: Option<IpAddr>,
+    trafegos: Trafegos,
+    /// O que o cliente da conexão atual enviou.
+    trafego: Option<Arc<Trafego>>,
 }
 
 impl ConnectionHandler for Conexoes {
     fn on_accept(&mut self, peer: SocketAddr) -> bool {
         let ip = peer.ip().to_canonical();
+        // Retirado mesmo se a conexão for recusada.
+        self.trafego = self.trafegos.tomar(peer);
         let mut estado = travar(&self.estado);
         if !estado.limitador.permitido(ip, Instant::now()) {
             debug!(%ip, "conexão recusada pelo limite de tentativas");
@@ -209,6 +217,12 @@ impl ConnectionHandler for Conexoes {
         };
         if success {
             travar(&self.estado).limitador.sucesso(ip);
+        } else if self
+            .trafego
+            .as_ref()
+            .is_some_and(|t| t.desistiu_sem_senha())
+        {
+            info!(%ip, "o cliente desconectou antes de enviar a senha");
         } else {
             falhou(&self.estado, ip);
         }
@@ -239,6 +253,7 @@ impl ConnectionHandler for Conexoes {
             info!(%ip, segundos = duracao.as_secs(), "sessão encerrada");
         }
         travar(&self.estado).atual = None;
+        self.trafego = None;
         self.kvmd.encerrar();
         PostConnectionAction::Continue
     }
@@ -260,13 +275,17 @@ pub fn criar(kvmd: Kvmd, modo: Modo) -> Login {
             )
         }
     };
+    let trafegos = Trafegos::default();
     Login {
+        trafegos: trafegos.clone(),
         validador,
         conexoes: Box::new(Conexoes {
             kvmd,
             nla,
             estado,
             sessao: None,
+            trafegos,
+            trafego: None,
         }),
     }
 }

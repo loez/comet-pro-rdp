@@ -313,7 +313,8 @@ controlled computer. Details (in Portuguese):
   identity on the first connection.
 - Failed logins are rate limited: 5 failures in 10 minutes block an address for
   10 minutes, and 30 in total block everyone. Someone already on your network can
-  use this to lock you out for a while.
+  use this to lock you out for a while. Giving up on a connection before
+  sending the password does not count.
 - Pick a password used nowhere else for RDP.
 - Found a vulnerability? Report it privately: see [SECURITY.md](https://github.com/loez/comet-pro-rdp/blob/main/SECURITY.md).
 
