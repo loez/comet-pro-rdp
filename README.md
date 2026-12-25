@@ -46,7 +46,7 @@ that does not is disconnected.
 |---|---|
 | Windows App on macOS | Worked: picture, keyboard, mouse, pasting a link. The login has **not been re-confirmed** since the latest security update. |
 | Windows App on Android | **Does not work**: it does not accept H.264, so the server disconnects it. |
-| `mstsc` (Windows Remote Desktop) | Not tested. |
+| `mstsc` (Windows Remote Desktop) | Worked (25 December 2026): picture, keyboard, mouse, pasting. |
 | Any other client | Not tested. |
 
 ## Requirements

@@ -45,7 +45,7 @@ aceita é desconectado.
 |---|---|
 | Windows App no macOS | Funcionou: imagem, teclado, mouse e colagem de um link. O login **ainda não foi reconfirmado** depois da última atualização de segurança. |
 | Windows App no Android | **Não funciona**: não aceita H.264, e o servidor desconecta. |
-| `mstsc` (Área de Trabalho Remota do Windows) | Não testado. |
+| `mstsc` (Área de Trabalho Remota do Windows) | Funcionou (25/12/2026): imagem, teclado, mouse e colagem. |
 | Qualquer outro cliente | Não testado. |
 
 ## Requisitos

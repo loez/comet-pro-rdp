@@ -6,7 +6,8 @@ ao kvmd. Uso em rede local ou
 pelo Tailscale do próprio Comet; a porta 3389 não deve ser exposta à Internet.
 
 Testado num Comet Pro real em 24/12/2026 (firmware 1.10.3, modo NLA, Windows App
-no Mac). O modo TLS e o mstsc não foram testados.
+no Mac); em 25/12/2026, vídeo, teclado, mouse e colar funcionaram no mstsc. O
+modo TLS não foi testado.
 
 ## Instalar no Comet
 
