@@ -129,6 +129,29 @@ pub async fn entrar(
     })
 }
 
+/// O kvmd respondeu a um pedido com um erro.
+#[derive(Debug)]
+struct Recusa {
+    status: StatusCode,
+    caminho: String,
+}
+
+impl std::fmt::Display for Recusa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "o kvmd respondeu {} a {}", self.status, self.caminho)
+    }
+}
+
+impl std::error::Error for Recusa {}
+
+/// Se o erro pode ser de um keymap que o kvmd não tem. Ele o recusa antes de
+/// digitar, então dá para repetir o texto sem duplicar nada. Uma falha sem
+/// resposta (prazo, conexão) pode ter digitado uma parte e não conta.
+pub fn keymap_recusado(erro: &anyhow::Error) -> bool {
+    erro.downcast_ref::<Recusa>()
+        .is_some_and(|r| matches!(r.status.as_u16(), 400 | 404 | 500))
+}
+
 async fn com_token(
     socket: &Path,
     caminho: &str,
@@ -142,7 +165,8 @@ async fn com_token(
     ];
     let (status, _) = requisitar(socket, caminho, &cabecalhos, corpo, prazo).await?;
     if !status.is_success() {
-        bail!("o kvmd respondeu {status} a {caminho}");
+        let caminho = caminho.to_owned();
+        return Err(Recusa { status, caminho }.into());
     }
     Ok(())
 }
@@ -186,10 +210,16 @@ pub async fn digitar(
             "caracteres sem tecla no layout ficaram de fora"
         );
     }
+    if texto.is_empty() {
+        return Ok(());
+    }
     let prazo = prazo_digitacao(&texto, teclado);
     com_token(
         socket,
-        &format!("/hid/print?keymap={}&limit=0&slow=true", teclado.keymap()),
+        &format!(
+            "/hid/print?keymap={}&limit=0&slow=true",
+            teclado.keymap(&texto)
+        ),
         token,
         texto.into(),
         prazo,

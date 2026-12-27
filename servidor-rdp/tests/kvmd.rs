@@ -14,7 +14,7 @@ use ironrdp_server::{
 };
 use serde_json::{Value, json};
 use servidor_rdp::comum::Dimensoes;
-use servidor_rdp::kvmd::{Kvmd, OpcoesEntrada, ResultadoLogin};
+use servidor_rdp::kvmd::{Kvmd, OpcoesEntrada, ResultadoLogin, Teclado};
 use servidor_rdp::login::{self, Modo};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
@@ -284,6 +284,140 @@ async fn taxa_e_reaplicada_quando_a_fonte_volta() {
         .filter(|v| !v["consulta"]["zero_delay"].is_null());
     assert_eq!(com_zero_delay.count(), 1);
     kvmd.sair().await;
+}
+
+#[tokio::test]
+async fn taxa_adaptada_vai_ao_kvmd_e_a_configurada_volta_ao_sair() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd_com_taxa(20_000);
+    let video = kvmd.estado_video();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    falso.esperar("set_params", 4).await;
+
+    video.taxa.send_replace(Some(14_000));
+    let pedidos = falso.esperar("set_params", 5).await;
+    assert_eq!(pedidos[4]["consulta"], json!({"h264_bitrate": "14000"}));
+    kvmd.sair().await;
+    let pedidos = falso.esperar("set_params", 6).await;
+    assert_eq!(pedidos[5]["consulta"], json!({"h264_bitrate": "20000"}));
+}
+
+#[tokio::test]
+async fn falta_de_sinal_informada_pelo_kvmd() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd();
+    let video = kvmd.estado_video();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    falso.esperar("ws_aberto", 1).await;
+    for (caminho, sem_sinal) in [("/_/fonte?online=0", true), ("/_/fonte?online=1", false)] {
+        falso.controle(caminho).await;
+        let inicio = Instant::now();
+        while video.sem_sinal.load(Ordering::Relaxed) != sem_sinal {
+            assert!(inicio.elapsed() < Duration::from_secs(5), "{caminho}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    kvmd.sair().await;
+}
+
+/// `€ ° § ¿` no US-Internacional vão pelo keymap com AltGr; no ABNT2, o `°`
+/// vai como teclas, entre os dois trechos.
+#[tokio::test]
+async fn caracteres_de_altgr_na_colagem() {
+    let falso = Falso::iniciar().await;
+    let us = Kvmd::novo(
+        Some(falso.socket()),
+        Dimensoes::nova(1920, 1080),
+        OpcoesEntrada {
+            rolagem: 4,
+            bitrate: 0,
+            zero_delay: true,
+            teclado: Teclado::UsInternacional,
+            teclado_auto: false,
+            colar_ctrl_v: false,
+        },
+    );
+    us.entrar("admin", "certa", ip()).await.unwrap();
+    us.digitar("5€ 2° § ¿").await.unwrap();
+    let print = &falso.de_tipo("print")[0];
+    assert_eq!(print["texto"], "5€ 2° § ¿");
+    assert_eq!(print["consulta"]["keymap"], "en-us-altgr-intl");
+    us.sair().await;
+
+    let abnt2 = falso.kvmd();
+    abnt2.entrar("admin", "certa", ip()).await.unwrap();
+    falso.esperar("ws_aberto", 2).await;
+    let antes = falso.binarias().len();
+    abnt2.digitar("20°C").await.unwrap();
+    let prints = falso.de_tipo("print");
+    assert_eq!(prints.len(), 3);
+    assert_eq!(prints[1]["texto"], "20");
+    assert_eq!(prints[2]["texto"], "C");
+    // AltGr+E.
+    assert_eq!(
+        falso.binarias()[antes..],
+        ["01810064", "01810012", "01800012", "01800064"]
+    );
+    // Entre os dois trechos, na ordem.
+    let registro = falso.registro();
+    let posicao = |texto: &str| registro.iter().position(|v| v["texto"] == texto).unwrap();
+    let tecla = registro
+        .iter()
+        .rposition(|v| v["hex"] == "01800064")
+        .unwrap();
+    assert!(posicao("20") < tecla && tecla < posicao("C"));
+    abnt2.sair().await;
+}
+
+/// Sem o keymap com AltGr no Comet, o resto é colado pelo `en-us` e o `€` vai
+/// como teclas, no lugar dele.
+#[tokio::test]
+async fn sem_o_keymap_com_altgr_os_caracteres_vao_por_teclas() {
+    let falso = Falso::iniciar().await;
+    let us = Kvmd::novo(
+        Some(falso.socket()),
+        Dimensoes::nova(1920, 1080),
+        OpcoesEntrada {
+            rolagem: 4,
+            bitrate: 0,
+            zero_delay: true,
+            teclado: Teclado::UsInternacional,
+            teclado_auto: false,
+            colar_ctrl_v: false,
+        },
+    );
+    us.entrar("admin", "certa", ip()).await.unwrap();
+    falso.controle("/_/sem_altgr").await;
+    falso.esperar("ws_aberto", 1).await;
+    let antes = falso.binarias().len();
+    us.digitar("ab€cd").await.unwrap();
+    assert_eq!(falso.de_tipo("print_recusado").len(), 1);
+    let prints = falso.de_tipo("print");
+    let textos: Vec<_> = prints.iter().map(|p| p["texto"].clone()).collect();
+    assert_eq!(textos, ["ab", "cd"]);
+    assert!(prints.iter().all(|p| p["consulta"]["keymap"] == "en-us"));
+    // AltGr+5.
+    assert_eq!(
+        falso.binarias()[antes..],
+        ["01810064", "01810006", "01800006", "01800064"]
+    );
+    us.sair().await;
+}
+
+/// Com `bitrate = 0` o serviço não pede taxa nenhuma, nem a 0.
+#[tokio::test]
+async fn sem_taxa_configurada_nada_e_pedido() {
+    let falso = Falso::iniciar().await;
+    let kvmd = falso.kvmd_com_taxa(0);
+    let video = kvmd.estado_video();
+    kvmd.entrar("admin", "certa", ip()).await.unwrap();
+    falso.esperar("set_params", 3).await;
+    video.taxa.send_replace(None);
+    video.taxa.send_replace(Some(14_000));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    kvmd.sair().await;
+    let pedidos = falso.de_tipo("set_params");
+    assert_eq!(pedidos.len(), 3, "{pedidos:?}");
 }
 
 #[tokio::test]

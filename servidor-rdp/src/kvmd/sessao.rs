@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -18,7 +19,7 @@ use super::http::{self, Canal};
 /// Uma escrita parada por este tempo conta como kvmd caído.
 const PRAZO_ESCRITA: Duration = Duration::from_secs(5);
 /// Dá tempo de o kvmd soltar os modificadores antes de o texto chegar por HTTP.
-const ANTES_DE_COLAR: Duration = Duration::from_millis(100);
+pub(super) const ANTES_DE_COLAR: Duration = Duration::from_millis(100);
 /// Cliente sem dar sinal por este tempo, com algo apertado: a rede engasgou.
 /// Em rede boa o sinal chega a cada 1 s, mais a ida e volta, e a folga tolera
 /// uma sonda perdida.
@@ -122,18 +123,42 @@ fn ler_fonte(texto: &str) -> Option<Option<String>> {
 /// O codificador reiniciado volta à taxa de fábrica, e o kvmd ignora um pedido
 /// igual ao que ele já guarda: pede um valor vizinho e depois o configurado.
 /// Com só a taxa no pedido, o kvmd não reinicia o streamer.
-async fn reaplicar_taxa(socket: PathBuf, token: String, taxa: u32) {
+///
+/// A taxa é a configurada, ou a que o controle adaptativo estiver pedindo.
+async fn reaplicar_taxa(
+    socket: PathBuf,
+    token: String,
+    configurada: u32,
+    adaptada: watch::Receiver<Option<u32>>,
+) {
     tokio::time::sleep(FONTE_ESTAVEL).await;
+    let atual = || adaptada.borrow().unwrap_or(configurada);
+    let taxa = atual();
     let vizinha = if taxa > 1000 { taxa - 1 } else { taxa + 1 };
-    for (valor, pausa) in [(vizinha, ENTRE_TAXAS), (taxa, Duration::ZERO)] {
+    let pedir = async |valor| {
         let caminho = format!("/streamer/set_params?h264_bitrate={valor}");
-        if let Err(erro) = http::chamar(&socket, &caminho, &token).await {
-            warn!(%erro, "ajuste recusado pelo kvmd");
-            return;
-        }
-        tokio::time::sleep(pausa).await;
+        http::chamar(&socket, &caminho, &token)
+            .await
+            .inspect_err(|erro| warn!(%erro, "ajuste recusado pelo kvmd"))
+            .is_ok()
+    };
+    if !pedir(vizinha).await {
+        return;
     }
-    info!(taxa, "taxa do H.264 reaplicada");
+    tokio::time::sleep(ENTRE_TAXAS).await;
+    // A rede pode ter mudado a taxa durante a pausa.
+    let taxa = atual();
+    if pedir(taxa).await {
+        info!(taxa, "taxa do H.264 reaplicada");
+    }
+}
+
+async fn pedir_taxa(socket: &std::path::Path, token: &str, taxa: u32) {
+    let caminho = format!("/streamer/set_params?h264_bitrate={taxa}");
+    match http::chamar(socket, &caminho, token).await {
+        Ok(()) => info!(taxa, "taxa do H.264 ajustada à rede"),
+        Err(erro) => warn!(%erro, "ajuste recusado pelo kvmd"),
+    }
 }
 
 pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
@@ -170,6 +195,24 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
         }
     });
 
+    // Os pedidos do controle adaptativo, um de cada vez e fora do laço da
+    // entrada. Não há nenhum com a taxa fixa.
+    let video = kvmd.estado_video();
+    video.sem_sinal.store(false, Ordering::Relaxed);
+    let configurada = kvmd.opcoes().bitrate;
+    let mut adaptada = video.taxa.subscribe();
+    // Sem taxa configurada (`bitrate = 0`), o serviço não mexe nela.
+    let adaptacao = (configurada > 0).then(|| {
+        let (socket, token) = (socket.clone(), token.clone());
+        let mut adaptada = adaptada.clone();
+        tokio::spawn(async move {
+            while adaptada.changed().await.is_ok() {
+                let taxa = adaptada.borrow_and_update().unwrap_or(configurada);
+                pedir_taxa(&socket, &token, taxa).await;
+            }
+        })
+    });
+
     let mut conversor = Conversor::novo(kvmd.opcoes().rolagem, kvmd.opcoes().teclado);
     if kvmd.opcoes().colar_ctrl_v {
         conversor.colar_com_ctrl_v(
@@ -192,13 +235,21 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
             _ = &mut pontas.parar => break None,
             mensagem = canal.next() => match mensagem {
                 Some(Ok(Message::Text(texto))) => {
-                    let taxa = kvmd.opcoes().bitrate;
-                    if let Some(nova) = ler_fonte(&texto).filter(|nova| taxa > 0 && *nova != fonte) {
+                    let estado = ler_fonte(&texto);
+                    if let Some(nova) = &estado {
+                        video.sem_sinal.store(nova.is_none(), Ordering::Relaxed);
+                    }
+                    if let Some(nova) = estado.filter(|nova| configurada > 0 && *nova != fonte) {
                         if let Some(anterior) = reaplicacao.take() {
                             anterior.abort();
                         }
                         reaplicacao = nova.is_some().then(|| {
-                            tokio::spawn(reaplicar_taxa(socket.clone(), token.clone(), taxa))
+                            tokio::spawn(reaplicar_taxa(
+                                socket.clone(),
+                                token.clone(),
+                                configurada,
+                                adaptada.clone(),
+                            ))
                         });
                         fonte = nova;
                     }
@@ -256,6 +307,18 @@ pub async fn conduzir(kvmd: Kvmd, aberta: Aberta, mut pontas: Pontas) {
     // Cancela já uma colagem em curso: soltar as teclas e o logout demoram.
     drop(pontas.token);
     ajustes.abort();
+    if let Some(adaptacao) = adaptacao {
+        adaptacao.abort();
+    }
+    video.sem_sinal.store(false, Ordering::Relaxed);
+    // A taxa vale para o aparelho todo: não deixar a reduzida para a Web.
+    if configurada > 0
+        && adaptada
+            .borrow_and_update()
+            .is_some_and(|t| t != configurada)
+    {
+        pedir_taxa(&socket, &token, configurada).await;
+    }
     if let Some(reaplicacao) = reaplicacao {
         reaplicacao.abort();
     }

@@ -30,11 +30,17 @@ Implemented, but **not confirmed**:
 - Audio: the server sends it, but playback on the client was not checked.
 - TLS mode (NLA is the only mode tried on the device).
 - Access over the Comet's Tailscale from outside the home network.
+- Added in v0.4.0 and never tried on the device: reconnecting on its own after
+  a network drop, the "no signal" screen, adaptive bitrate, `€ ° § ¿` in pasted
+  text, Wake-on-LAN, the virtual USB drive and the installer checks.
 
 Not supported:
 
 - Copying from the controlled computer to the client.
-- File transfer.
+- Dragging or pasting files in the RDP client (see
+  [Sending files](#sending-files-virtual-drive) for another way).
+- Resizing the remote screen to follow the client window: the picture has the
+  resolution the controlled computer outputs.
 - More than one session at a time.
 
 ## Client compatibility
@@ -42,18 +48,25 @@ Not supported:
 The client must support H.264 (AVC420) over the RDP graphics pipeline. A client
 that does not is disconnected.
 
-| Client | Status |
+| Client | Picture | Keyboard and mouse | Pasting text | Notes |
+|---|---|---|---|---|
+| Windows App on macOS | yes | yes | yes (a link) | NLA. The login has **not been re-confirmed** since the latest security update. |
+| `mstsc` (Windows Remote Desktop) | yes | yes | yes | Tried on 25 December 2026. |
+| Windows App on Android | **no** | **no** | **no** | It does not accept H.264, so the server disconnects it. |
+| Any other client | not tested | not tested | not tested | |
+
+| Device | Status |
 |---|---|
-| Windows App on macOS | Worked: picture, keyboard, mouse, pasting a link. The login has **not been re-confirmed** since the latest security update. |
-| Windows App on Android | **Does not work**: it does not accept H.264, so the server disconnects it. |
-| `mstsc` (Windows Remote Desktop) | Worked (25 December 2026): picture, keyboard, mouse, pasting. |
-| Any other client | Not tested. |
+| Comet Pro (GL-RM10), firmware 1.10.3 | Tested, on a single unit. |
+| Comet Pro, firmware 1.11.0 (in testing by GL.iNet) | Not tested. The installer asks before going on. |
+| Other GL.iNet KVM models | Not tested, and not expected to work without changes. |
 
 ## Requirements
 
 **On the Comet Pro**
 
-- Firmware 1.10.3 (the only one tested; the installer does not check it).
+- Firmware 1.10.3 (the only one tested). On any other version the installer
+  warns and asks you to type `YES`, or to pass `--aceitar-firmware`.
 - SSH access as `root` with your key in `/root/.ssh/authorized_keys`.
 - Two-step login turned off: the service cannot complete it.
 
@@ -119,9 +132,11 @@ Back up the device first. Arguments and password prompts are the same as below.
    ```
 
    The script builds a static binary, copies it to the Comet and starts the
-   service, which also starts again when the device boots. Its prompts are in
-   Portuguese. In NLA mode it asks, in this order, for a new RDP password (twice,
-   at least 12 characters) and the current Comet `admin` password.
+   service, which also starts again when the device boots. Its messages are in
+   English, or in Portuguese when your system is in Portuguese (`RDP_IDIOMA=en`
+   or `pt` forces one). In NLA mode it asks, in this order, for a new RDP
+   password (twice, at least 12 characters) and the current Comet `admin`
+   password, which is checked on the device before anything changes.
 
 5. In your RDP client, connect to `<comet-ip>` (port 3389). The certificate is
    self-signed, so the client will warn you.
@@ -207,8 +222,9 @@ There is one session at a time.
 
 Pasting is simulated typing, not a real clipboard: plain text only, up to
 4096 bytes (UTF-8). Longer text is ignored entirely. Only one paste runs at a
-time: press the shortcut again to cancel it. Characters that cannot be typed
-(such as `€` or `°`) are left out, and the log says how many.
+time: press the shortcut again to cancel it. Characters that cannot be typed are
+left out, and the log says how many. With `us-intl`, `€ ° § ¿` are typed with
+AltGr; `abnt2` has `°` and `§`, but no key for `€` or `¿`.
 
 ### Paste with Ctrl+V
 
@@ -260,6 +276,34 @@ The third argument of the installer tells the server which layout the
 
 No other layouts are supported. The same setting applies to text a client sends
 as Unicode characters (as some on-screen keyboards do).
+
+### Optional settings
+
+Add them to `/etc/kvmd/user/rdp/config` and restart the service. Older versions
+reject keys they do not know: remove these lines before using `--reverter`.
+
+| Line | Default | Effect |
+|---|---|---|
+| `bitrate-adaptativo = sim` | `nao` | Lowers the video bitrate when the network cannot keep up and raises it again afterwards, never above `bitrate` or below 2000 kbps. The configured value is restored when you disconnect. |
+| `aviso-sem-sinal = nao` | `sim` | Turns off the "no video signal" screen, shown when `kvmd` reports no signal and no frame arrives for 3 seconds. |
+| `reconectar = nao` | `sim` | Turns off automatic reconnection. With it (NLA mode only), the client reconnects by itself after a network drop instead of showing an error. However, a client that was replaced while its network was down may come back with the saved password and kick out whoever took over; `reconectar = nao` prevents that. |
+| `acordar = aa:bb:cc:dd:ee:ff` | none | Sends Wake-on-LAN to these addresses (separated by spaces) when a session starts. The computer must have Wake-on-LAN enabled and be on the Comet's network. |
+
+### Sending files (virtual drive)
+
+`pendrive.sh` puts files in a disc image, sends it to the Comet over SSH and
+connects it to the controlled computer as a read-only CD/DVD drive:
+
+```sh
+./deploy/pendrive.sh <comet-ip> report.pdf installers/   # from the release package
+./deploy/pendrive.sh --ejetar <comet-ip>                 # disconnect and delete
+```
+
+From the source tree it is `./servidor-rdp/deploy/pendrive.sh`. It asks for the
+Comet `admin` password, needs `hdiutil` (macOS), `xorriso` or `genisoimage`, and
+sending replaces whatever the web interface's Virtual Media had connected
+(`--ejetar` leaves other media alone). It only goes
+from your computer to the controlled one.
 
 ### Troubleshooting
 
@@ -406,10 +450,11 @@ controlled computer. Details (in Portuguese):
   own key repeat does that for ordinary keys). Through a proxy or VPN that
   acknowledges TCP on the client's behalf, the stall is not detected.
 - If the client's network drops for more than about 20 to 30 seconds, the session
-  is closed and the client has to reconnect.
-- On a link slower than the video bitrate, the picture still skips; the bitrate
-  does not adapt. With `bitrate` in the configuration, it is applied again when
-  the video signal returns, overriding a choice made in the web interface.
+  is closed and the client has to reconnect (it tries by itself in NLA mode).
+- On a link slower than the video bitrate, the picture skips, unless
+  `bitrate-adaptativo = sim` is set. With `bitrate` in the configuration, it is
+  applied again when the video signal returns, overriding a choice made in the
+  web interface.
 - A dependency (`picky-krb`) is shipped as a patched copy in
   `servidor-rdp/vendor/` until a fixed version is released.
 - If `iptables` is missing or fails, the service still starts, without the filter.

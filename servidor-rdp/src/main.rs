@@ -11,7 +11,7 @@ use servidor_rdp::config::Config;
 use servidor_rdp::kvmd::{Kvmd, OpcoesEntrada};
 use servidor_rdp::login::{self, Modo};
 use servidor_rdp::video::{FonteVideo, arquivo::Arquivo, memsink::Memsink};
-use servidor_rdp::{area, audio, rede, sessao};
+use servidor_rdp::{area, audio, rede, sessao, wol};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -99,13 +99,13 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::ler(&args, std::env::var("RDP_SENHA").ok())?;
 
     let dimensoes = Dimensoes::nova(1920, 1080);
+    let dimensoes_video = dimensoes.clone();
     let fonte: Arc<dyn FonteVideo> = match &config.memsink {
         Some(caminho) => {
             Arc::new(Memsink::novo(caminho).ligando_streamer(config.need_ustreamer.clone()))
         }
         None => Arc::new(Arquivo::novo(&config.video, 1920, 1080, config.fps)),
     };
-    let (grafico, tela) = sessao::criar_video(fonte, dimensoes.clone(), config.ocultar_ponteiro);
     let kvmd = Kvmd::novo(
         config.kvmd_socket.clone(),
         dimensoes,
@@ -118,7 +118,26 @@ async fn main() -> anyhow::Result<()> {
             colar_ctrl_v: config.colar_ctrl_v,
         },
     );
+    let (grafico, mut tela) = sessao::criar_video(fonte, dimensoes_video, config.ocultar_ponteiro);
+    let estado = kvmd.estado_video();
+    tela.opcoes(sessao::OpcoesVideo {
+        taxa_maxima: if config.bitrate_adaptativo {
+            config.bitrate
+        } else {
+            0
+        },
+        aviso_sem_sinal: config.aviso_sem_sinal,
+        estado,
+    });
+    if !config.acordar.is_empty() {
+        let enderecos = config.acordar.clone();
+        kvmd.ao_abrir(Arc::new(move || wol::acordar(&enderecos)));
+    }
     let nla = matches!(config.modo, Modo::Nla { .. });
+    let cookie = match config.reconectar {
+        true => login::cookie_de_reconexao(&config.modo).context("criando o cookie")?,
+        false => None,
+    };
     let login = login::criar(kvmd.clone(), config.modo.clone());
 
     let identidade = identidade_tls(&config.certificado)?;
@@ -138,6 +157,7 @@ async fn main() -> anyhow::Result<()> {
         .with_sound_factory(som)
         .with_cliprdr_factory(area::fabrica(kvmd.clone()))
         .with_connection_handler(Some(login.conexoes))
+        .with_auto_reconnect_cookie(cookie)
         .with_credential_validator(login.validador)
         // Uma sessão por vez. No NLA, quem autentica assume o lugar de quem
         // está conectado; um desconhecido não derruba ninguém.

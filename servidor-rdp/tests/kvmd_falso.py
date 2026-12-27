@@ -10,6 +10,12 @@ Controle (sem autenticacao): POST /_/derrubar fecha os websockets;
 POST /_/leds?caps=1&num=0 envia o estado dos LEDs.
 POST /_/fonte?online=0 envia o estado da fonte de video.
 POST /_/logout_lento faz o logout demorar.
+POST /_/sem_altgr passa a recusar o keymap en-us-altgr-intl.
+POST /_/expirar invalida os tokens depois da proxima imagem gravada.
+POST /_/msd_falha?codigo=507 faz a proxima gravacao de imagem falhar.
+POST /_/msd_conectada?imagem=x.iso conecta outra midia.
+
+A senha "semdoispassos" entra como a certa, com two_step_required falso.
 """
 
 import base64
@@ -29,6 +35,10 @@ tokens = set()
 canais = []
 registro = None
 atraso_do_logout = 0
+sem_altgr = False
+expirar = False
+msd_falha = 0
+msd = {"imagens": [], "imagem": None, "conectada": False}
 leds = {"caps": False, "num": False, "scroll": False}
 
 
@@ -84,6 +94,21 @@ class Atendimento(socketserver.StreamRequestHandler):
             global atraso_do_logout
             atraso_do_logout = 0.5
             return self.responder(200, {"ok": True})
+        if url.path == "/_/sem_altgr":
+            global sem_altgr
+            sem_altgr = True
+            return self.responder(200, {"ok": True})
+        global expirar, msd_falha
+        if url.path == "/_/expirar":
+            expirar = True
+            return self.responder(200, {"ok": True})
+        if url.path == "/_/msd_falha":
+            msd_falha = int(consulta["codigo"])
+            return self.responder(200, {"ok": True})
+        if url.path == "/_/msd_conectada":
+            nome = consulta["imagem"]
+            msd.update(imagens=msd["imagens"] + [nome], imagem=nome, conectada=True)
+            return self.responder(200, {"ok": True})
         if url.path == "/_/derrubar":
             self.responder(200, {"ok": True})
             with trava:
@@ -113,12 +138,15 @@ class Atendimento(socketserver.StreamRequestHandler):
                 return self.responder(200, {"ok": True, "result": {"two_step_required": True, "two_step_token": "x"}})
             if senha == "bloqueado":
                 return self.responder(429, {"ok": False, "result": {"remaining_time": 123}})
+            extra = {}
+            if senha == "semdoispassos":
+                senha, extra = "certa", {"two_step_required": False}
             if usuario != "admin" or senha != "certa":
                 return self.responder(403, {"ok": False, "result": {}})
             token = os.urandom(32).hex()
             with trava:
                 tokens.add(token)
-            return self.responder(200, {"ok": True, "result": {"token": token}})
+            return self.responder(200, {"ok": True, "result": {"token": token, **extra}})
 
         if cabecalhos.get("token") not in tokens:
             anotar(tipo="sem_token", caminho=url.path)
@@ -131,6 +159,35 @@ class Atendimento(socketserver.StreamRequestHandler):
             with trava:
                 tokens.discard(cabecalhos["token"])
             anotar(tipo="logout")
+        elif url.path == "/msd":
+            imagem = {"name": msd["imagem"]} if msd["imagem"] else None
+            estado = {"drive": {"image": imagem, "connected": msd["conectada"]}, "storage": {"images": {n: {} for n in msd["imagens"]}}}
+            return self.responder(200, {"ok": True, "result": estado})
+        elif url.path.startswith("/msd/"):
+            anotar(tipo="msd", caminho=url.path, consulta=consulta, bytes=len(corpo), sha=hashlib.sha256(corpo).hexdigest())
+            nome = consulta.get("image")
+            if url.path == "/msd/write":
+                if msd_falha:
+                    codigo, msd_falha = msd_falha, 0
+                    return self.responder(codigo, {"ok": False, "result": {}})
+                msd["imagens"].append(nome)
+                if expirar:
+                    expirar = False
+                    with trava:
+                        tokens.clear()
+            elif url.path == "/msd/remove":
+                if nome not in msd["imagens"] or msd["conectada"]:
+                    return self.responder(400, {"ok": False, "result": {}})
+                msd["imagens"].remove(nome)
+                if msd["imagem"] == nome:
+                    msd["imagem"] = None
+            elif url.path == "/msd/set_params":
+                msd["imagem"] = nome
+            elif url.path == "/msd/set_connected":
+                msd["conectada"] = consulta["connected"] == "1"
+        elif url.path == "/hid/print" and sem_altgr and consulta.get("keymap") == "en-us-altgr-intl":
+            anotar(tipo="print_recusado", texto=corpo.decode())
+            return self.responder(400, {"ok": False, "result": {}})
         elif url.path == "/hid/print":
             anotar(tipo="print", consulta=consulta, texto=corpo.decode())
             # Texto "demorado": segura a resposta até o cliente desistir.

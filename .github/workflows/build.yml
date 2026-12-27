@@ -95,7 +95,7 @@ jobs:
           nome="comet-pro-rdp-$versao"
           mkdir -p "dist/$nome/deploy"
           cp -R servidor-rdp/deploy/pacote "dist/$nome/deploy/"
-          cp servidor-rdp/deploy/instalar.sh servidor-rdp/deploy/desinstalar.sh "dist/$nome/deploy/"
+          cp servidor-rdp/deploy/instalar.sh servidor-rdp/deploy/desinstalar.sh servidor-rdp/deploy/pendrive.sh "dist/$nome/deploy/"
           cp LICENSE README.md README.pt-BR.md "dist/$nome/"
           python3 scripts/licencas_terceiros.py > "dist/$nome/THIRD-PARTY-LICENSES.txt"
           cd dist

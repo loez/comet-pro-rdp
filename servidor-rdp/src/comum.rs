@@ -1,5 +1,9 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use tokio::sync::watch;
+
+use crate::trafego::Trafego;
 
 /// Tamanho atual da área de trabalho, compartilhado entre o vídeo e a entrada.
 #[derive(Clone, Debug)]
@@ -24,4 +28,15 @@ impl Dimensoes {
         let v = self.0.load(Ordering::Relaxed);
         ((v >> 16) as u16, v as u16)
     }
+}
+
+/// O que a sessão de vídeo e a do kvmd trocam entre si.
+#[derive(Clone, Debug, Default)]
+pub struct EstadoVideo {
+    /// O kvmd informa que não há sinal de vídeo (ou que o streamer parou).
+    pub sem_sinal: Arc<AtomicBool>,
+    /// Taxa pedida pelo controle adaptativo, em kbit/s. `None`: a configurada.
+    pub taxa: Arc<watch::Sender<Option<u32>>>,
+    /// O enlace com o cliente da conexão atual.
+    pub enlace: Arc<Mutex<Weak<Trafego>>>,
 }

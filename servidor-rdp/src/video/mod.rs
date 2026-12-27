@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
 pub mod arquivo;
+pub mod aviso;
 pub mod memsink;
 
 /// Capacidade do canal entre a fonte e a sessão.

@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::comum::Dimensoes;
+use crate::comum::{Dimensoes, EstadoVideo};
 
 mod conversor;
 mod http;
@@ -76,6 +76,8 @@ struct Interno {
     colar: Mutex<Option<Acao>>,
     quedas: Mutex<Vec<Acao>>,
     sinal: Mutex<Option<Sinal>>,
+    video: EstadoVideo,
+    abertura: Mutex<Option<Acao>>,
 }
 
 struct Ativa {
@@ -128,6 +130,8 @@ impl Kvmd {
             colar: Mutex::default(),
             quedas: Mutex::default(),
             sinal: Mutex::default(),
+            video: EstadoVideo::default(),
+            abertura: Mutex::default(),
         };
         Self {
             interno: Arc::new(interno),
@@ -223,6 +227,11 @@ impl Kvmd {
             parar,
             tarefa,
         });
+        drop(atual);
+        let abertura = travar(&self.interno.abertura).clone();
+        if let Some(abertura) = abertura {
+            abertura();
+        }
     }
 
     /// Manda a sessão atual encerrar sem esperar por ela. A próxima só começa
@@ -267,9 +276,56 @@ impl Kvmd {
             .context("sem token")?;
         let texto = texto.replace("\r\n", "\n");
         tokio::select! {
-            resultado = http::digitar(&socket, &valor, texto, self.teclado()) => resultado,
+            resultado = self.digitar_trechos(&socket, &valor, &texto) => resultado,
             () = async { while token.changed().await.is_ok() {} } => anyhow::bail!("sessão encerrada"),
         }
+    }
+
+    /// Digita pelo `/hid/print`, em ordem com os caracteres que só saem certos
+    /// como teclas (ver [`Teclado::por_teclas`]).
+    async fn digitar_trechos(
+        &self,
+        socket: &std::path::Path,
+        token: &str,
+        mut resto: &str,
+    ) -> anyhow::Result<()> {
+        let teclado = self.teclado();
+        // O Comet não tem o keymap com AltGr: o que só ele digita vai como teclas.
+        let mut sem_altgr = false;
+        loop {
+            let por_teclas = |c| teclado.por_teclas(c) || (sem_altgr && teclado.so_no_altgr(c));
+            let corte = resto.find(por_teclas).unwrap_or(resto.len());
+            let (trecho, depois) = resto.split_at(corte);
+            if !trecho.is_empty()
+                && let Err(erro) = http::digitar(socket, token, trecho.to_owned(), teclado).await
+            {
+                let com_altgr = trecho.contains(|c| teclado.so_no_altgr(c));
+                if sem_altgr || !com_altgr || !http::keymap_recusado(&erro) {
+                    return Err(erro);
+                }
+                warn!(%erro, "sem o keymap com AltGr: repetindo sem ele");
+                sem_altgr = true;
+                continue;
+            }
+            let mut depois = depois.chars();
+            let Some(caractere) = depois.next() else {
+                return Ok(());
+            };
+            self.entrada().enfileirar(Evento::Caractere(caractere));
+            // O trecho seguinte vai por HTTP: não pode passar à frente.
+            tokio::time::sleep(sessao::ANTES_DE_COLAR).await;
+            resto = depois.as_str();
+        }
+    }
+
+    /// O que a sessão de vídeo precisa saber do kvmd, e o que pede a ele.
+    pub fn estado_video(&self) -> EstadoVideo {
+        self.interno.video.clone()
+    }
+
+    /// Chamado a cada sessão aberta, ou seja, depois de um login aceito.
+    pub fn ao_abrir(&self, acao: Arc<dyn Fn() + Send + Sync>) {
+        *travar(&self.interno.abertura) = Some(acao);
     }
 
     /// Chamado quando o atalho de colar é pressionado.

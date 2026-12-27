@@ -15,6 +15,8 @@ use super::teclas::{self, Toque};
 pub enum Evento {
     Teclado(KeyboardEvent),
     Rato(MouseEvent),
+    /// Um caractere da colagem que vai como teclas, e não pelo `/hid/print`.
+    Caractere(char),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,6 +150,7 @@ impl Conversor {
         match evento {
             Evento::Teclado(evento) => self.teclado(evento),
             Evento::Rato(evento) => self.rato(evento, tela),
+            Evento::Caractere(caractere) => self.caractere(caractere),
         }
         std::mem::take(&mut self.saida)
     }
@@ -392,9 +395,12 @@ impl Conversor {
     /// Texto vindo de teclado virtual: digitado no layout do alvo.
     fn unicode(&mut self, unidade: u16) {
         // Metades de par substituto não têm tecla; `from_u32` as rejeita.
-        let Some(caractere) = char::from_u32(u32::from(unidade)) else {
-            return;
-        };
+        if let Some(caractere) = char::from_u32(u32::from(unidade)) {
+            self.caractere(caractere);
+        }
+    }
+
+    fn caractere(&mut self, caractere: char) {
         let Some(toques) = self.layout.toques(caractere) else {
             debug!("caractere sem tecla no layout");
             return;

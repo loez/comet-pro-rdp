@@ -2,3 +2,4 @@
 * text=auto eol=lf
 # Cópia de terceiros: fica byte a byte como veio.
 servidor-rdp/vendor/** -text
+*.h264 binary

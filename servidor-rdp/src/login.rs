@@ -15,13 +15,15 @@
 //! ordem `on_accept`, `validate`, `on_connection_info` e `on_disconnected`.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use ironrdp_server::{
     ConnectionHandler, ConnectionInfo, ConnectionPolicy, CredentialDecision,
-    CredentialValidationError, CredentialValidator, Credentials, PostConnectionAction, ServerError,
+    CredentialValidationError, CredentialValidator, Credentials, PostConnectionAction,
+    ServerAutoReconnect, ServerError,
 };
 use tracing::{debug, info, warn};
 
@@ -150,6 +152,10 @@ struct Estado {
 }
 
 type Compartilhado = Arc<Mutex<Estado>>;
+
+fn travar_enlace(enlace: &Mutex<Weak<Trafego>>) -> MutexGuard<'_, Weak<Trafego>> {
+    enlace.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn travar(estado: &Mutex<Estado>) -> MutexGuard<'_, Estado> {
     estado.lock().unwrap_or_else(|e| e.into_inner())
@@ -313,6 +319,7 @@ impl ConnectionHandler for Conexoes {
         // Só a conexão atual chega aqui, e é o enlace dela que vale: um
         // recém-chegado ainda não autenticado não o troca.
         let enlace = self.enlace_de(info.peer_addr);
+        *travar_enlace(&self.kvmd.estado_video().enlace) = enlace.clone();
         self.kvmd
             .observar_enlace(Arc::new(move || enlace.upgrade()?.silencio()));
         // Uma reativação repete a chamada: o início é registrado uma vez só.
@@ -341,6 +348,24 @@ impl ConnectionHandler for Conexoes {
         self.kvmd.encerrar();
         PostConnectionAction::Continue
     }
+}
+
+/// Cookie de reconexão automática (MS-RDPBCGR 2.2.4.2): com ele, o cliente
+/// volta sozinho depois de uma queda de rede, em vez de mostrar erro.
+///
+/// Só no modo NLA: quem volta com o cookie não passa pelo validador de senha, e
+/// no modo TLS é nele que a senha é conferida e a sessão no kvmd é aberta. No
+/// NLA o CredSSP continua conferindo a senha a cada conexão.
+pub fn cookie_de_reconexao(modo: &Modo) -> std::io::Result<Option<ServerAutoReconnect>> {
+    if !matches!(modo, Modo::Nla { .. }) {
+        return Ok(None);
+    }
+    let mut random_bits = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random_bits)?;
+    Ok(Some(ServerAutoReconnect {
+        logon_id: 1,
+        random_bits,
+    }))
 }
 
 pub fn criar(kvmd: Kvmd, modo: Modo) -> Login {
@@ -387,6 +412,20 @@ mod testes {
 
     fn s(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn cookie_de_reconexao_so_no_nla() {
+        let nla = Modo::Nla {
+            credencial_kvmd: None,
+        };
+        let tls = Modo::Tls {
+            senha_propria: None,
+        };
+        let um = cookie_de_reconexao(&nla).unwrap().unwrap();
+        let outro = cookie_de_reconexao(&nla).unwrap().unwrap();
+        assert_ne!(um.random_bits, outro.random_bits);
+        assert!(cookie_de_reconexao(&tls).unwrap().is_none());
     }
 
     #[test]

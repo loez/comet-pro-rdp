@@ -7,6 +7,7 @@ use anyhow::{Context as _, bail, ensure};
 
 use crate::kvmd::Teclado;
 use crate::login::Modo;
+use crate::wol::{self, Mac};
 
 pub const AJUDA: &str = "uso: servidor-rdp [--config arquivo] [--chave valor]...
 
@@ -29,7 +30,14 @@ chaves (as mesmas no arquivo):
                 também para a web do Comet
   colar         atalho (padrão) | ctrl-v (o Ctrl+V também cola o do cliente)
   teclado       layout do computador controlado: abnt2 (padrão) | us-intl | auto (o do cliente)
-  need-ustreamer  arquivo que mantém o streamer ligado (só com memsink)";
+  need-ustreamer  arquivo que mantém o streamer ligado (só com memsink)
+  bitrate-adaptativo  sim | nao (padrão): baixa a taxa quando a rede não
+                dá conta e volta até `bitrate` depois
+  aviso-sem-sinal  sim (padrão) | nao: mostra um aviso quando não há sinal
+  reconectar    sim (padrão) | nao: o cliente volta sozinho depois de uma
+                queda de rede (só no modo nla)
+  acordar       endereços MAC, separados por espaço, que recebem um Wake-on-LAN
+                a cada sessão";
 
 #[derive(Debug)]
 pub struct Config {
@@ -51,6 +59,10 @@ pub struct Config {
     pub teclado: Teclado,
     pub teclado_auto: bool,
     pub colar_ctrl_v: bool,
+    pub bitrate_adaptativo: bool,
+    pub aviso_sem_sinal: bool,
+    pub reconectar: bool,
+    pub acordar: Vec<Mac>,
 }
 
 impl Config {
@@ -89,6 +101,8 @@ impl Config {
         let mut teclado = Teclado::default();
         let mut teclado_auto = false;
         let mut colar_ctrl_v = false;
+        let (mut bitrate_adaptativo, mut aviso_sem_sinal, mut reconectar) = (false, true, true);
+        let mut acordar = Vec::new();
         for (chave, valor) in pares {
             match chave.as_str() {
                 "escutar" => escutar = valor,
@@ -112,12 +126,15 @@ impl Config {
                 }
                 "rolagem" => rolagem = valor.parse().context("rolagem inválida")?,
                 "bitrate" => bitrate = valor.parse().context("bitrate inválido")?,
-                "zero-delay" => {
-                    zero_delay = match valor.as_str() {
-                        "sim" => true,
-                        "nao" => false,
-                        _ => bail!("zero-delay inválido: {valor}"),
-                    }
+                "zero-delay" => zero_delay = sim_ou_nao(&chave, &valor)?,
+                "bitrate-adaptativo" => bitrate_adaptativo = sim_ou_nao(&chave, &valor)?,
+                "aviso-sem-sinal" => aviso_sem_sinal = sim_ou_nao(&chave, &valor)?,
+                "reconectar" => reconectar = sim_ou_nao(&chave, &valor)?,
+                "acordar" => {
+                    acordar = valor
+                        .split_whitespace()
+                        .map(wol::ler_mac)
+                        .collect::<anyhow::Result<_>>()?;
                 }
                 "colar" => {
                     colar_ctrl_v = match valor.as_str() {
@@ -141,6 +158,10 @@ impl Config {
             }
         }
         ensure!(bitrate <= 20_000, "bitrate acima de 20000");
+        ensure!(
+            !bitrate_adaptativo || bitrate > 0,
+            "bitrate-adaptativo precisa de um bitrate acima de 0"
+        );
         ensure!((1..=120).contains(&fps), "fps fora de 1..120");
 
         let senha = match senha_arquivo {
@@ -198,7 +219,19 @@ impl Config {
             teclado,
             teclado_auto,
             colar_ctrl_v,
+            bitrate_adaptativo,
+            aviso_sem_sinal,
+            reconectar,
+            acordar,
         })
+    }
+}
+
+fn sim_ou_nao(chave: &str, valor: &str) -> anyhow::Result<bool> {
+    match valor {
+        "sim" => Ok(true),
+        "nao" => Ok(false),
+        _ => bail!("{chave} inválido: {valor}"),
     }
 }
 
@@ -255,6 +288,25 @@ mod testes {
         assert!(ler(&["--zero-delay", "sim"]).unwrap().zero_delay);
         assert!(!ler(&["--zero-delay", "nao"]).unwrap().zero_delay);
         assert!(ler(&["--zero-delay", "0"]).is_err());
+    }
+
+    #[test]
+    fn opcoes_novas() {
+        let ler = |v: &[&str]| Config::ler(&args(v), Some("x".into()));
+        let padrao = ler(&[]).unwrap();
+        assert!(!padrao.bitrate_adaptativo && padrao.aviso_sem_sinal && padrao.reconectar);
+        assert!(padrao.acordar.is_empty());
+        assert!(
+            ler(&["--bitrate-adaptativo", "sim"])
+                .unwrap()
+                .bitrate_adaptativo
+        );
+        assert!(ler(&["--bitrate-adaptativo", "sim", "--bitrate", "0"]).is_err());
+        assert!(!ler(&["--reconectar", "nao"]).unwrap().reconectar);
+        assert!(!ler(&["--aviso-sem-sinal", "nao"]).unwrap().aviso_sem_sinal);
+        let c = ler(&["--acordar", "aa:bb:cc:dd:ee:ff 00-11-22-33-44-55"]).unwrap();
+        assert_eq!(c.acordar.len(), 2);
+        assert!(ler(&["--acordar", "aa:bb"]).is_err());
     }
 
     #[test]

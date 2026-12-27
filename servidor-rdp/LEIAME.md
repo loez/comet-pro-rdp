@@ -27,7 +27,49 @@ Pré-requisitos no Comet: firmware 1.10.3, SSH com a sua chave em
 | `tls` | `admin` (o do Comet) | nenhuma senha |
 
 No modo `nla`, o instalador pede a senha nova do RDP duas vezes e recusa senhas
-com menos de 12 caracteres.
+com menos de 12 caracteres. A senha do Comet é conferida no `kvmd` do aparelho
+antes de qualquer mudança; sem `curl` ou com o `kvmd` parado, só há um aviso.
+
+Antes de tudo, o instalador lê `RK_VERSION` em `/etc/version` do aparelho. Se
+não for a `V1.10.3`, ou se não der para ler, pede confirmação (digitar `SIM`, ou `--aceitar-firmware`
+quando não há terminal). `--reverter` não confere.
+
+As mensagens do instalador saem em português quando o sistema está em
+português (`LANG`, `LC_ALL`) e em inglês nos outros casos; `RDP_IDIOMA=pt` ou
+`en` força um. O `desinstalar.sh`, o `S99rdp status` e os logs são só em
+português.
+
+### Ajustes opcionais
+
+O instalador não grava estas chaves: acrescente em `/etc/kvmd/user/rdp/config`
+e reinicie o serviço. Uma versão anterior as recusa (apague antes do
+`--reverter`).
+
+- `bitrate-adaptativo = sim` (padrão `nao`): quadros vencendo na fila, ou
+  esperando mais de 100 ms em média, baixam a taxa em 30% (no máximo uma vez a
+  cada 3 s, até 2000 kbps). Depois de 10 s sem isso, ela sobe 10% do teto por
+  vez, até `bitrate`. O ajuste é do aparelho e é desfeito ao encerrar a sessão.
+- `aviso-sem-sinal` (padrão `sim`): quando o `kvmd` informa que não há sinal e
+  não chega quadro por 3 s, o servidor mostra uma imagem de 1920x1080 embutida
+  (`src/video/aviso.h264`, gerada por `scripts/gerar-aviso.py`). Se o próprio
+  Comet mandar quadros sem sinal, o que aparece são eles.
+- `reconectar` (padrão `sim`, só no modo `nla`): envia o cookie de reconexão
+  automática. A senha continua sendo conferida pelo CredSSP a cada conexão.
+  Atenção: se outro cliente assumir a sessão enquanto a rede do primeiro está
+  caída, o primeiro não fica sabendo; quando a rede voltar, ele pode reconectar
+  com a senha salva e derrubar quem assumiu. `reconectar = nao` evita isso.
+- `acordar = <MAC> [<MAC>...]`: Wake-on-LAN por broadcast (porta 9) a cada
+  sessão aberta no `kvmd`.
+
+## Enviar arquivos
+
+`./deploy/pendrive.sh <ip-do-comet> <arquivos ou pastas>` monta uma ISO e a
+entrega à mídia virtual do `kvmd` (`/msd/write`, `set_params` com `cdrom=1` e
+`set_connected`), pela conexão SSH. A imagem anterior de mesmo nome
+(`rdp-arquivos.iso`) é substituída; `--ejetar` desconecta e apaga, e recusa se
+a mídia conectada for outra. Não mexe no servidor RDP. O fim de uma sessão RDP
+encerra todos os logins do usuário no `kvmd`: se cair no meio do envio da
+imagem e o `kvmd` recusar, é só rodar de novo.
 
 O layout do computador controlado vem de `teclado` na configuração: `us-intl`
 ("Estados Unidos (Internacional)", padrão do instalador), `abnt2` ou `auto`. Ele
@@ -205,6 +247,31 @@ RDP_SENHA='escolha' cargo run          # vídeo de teste em 127.0.0.1:3389
 
 - O Windows App do Android não é suportado: recusa H.264 e é desconectado.
 - O texto colado é limitado a 4096 bytes; repetir o atalho cancela a colagem.
-- O bitrate não se adapta à rede. Com `bitrate` na configuração, ele é
-  reaplicado quando o sinal de vídeo volta, por cima de uma escolha feita na
-  interface Web.
+- A resolução não acompanha a janela do cliente: quem a define é o computador
+  controlado, a partir do EDID do Comet.
+- O bitrate só se adapta à rede com `bitrate-adaptativo = sim`. Com `bitrate` na
+  configuração, ele é reaplicado quando o sinal de vídeo volta, por cima de uma
+  escolha feita na interface Web.
+
+## A conferir no aparelho
+
+Feito só com o código, o firmware 1.10.3 desmontado, o `kvmd` falso e o
+FreeRDP; nada disto foi usado no Comet:
+
+- `€ ° § ¿`: o keymap `en-us-altgr-intl` vem no firmware. No ABNT2 o `°` vai
+  como AltGr+E pelo websocket, entre dois trechos digitados: conferir a ordem.
+  Se o `kvmd` recusar o keymap (400, 404 ou 500), a colagem repete com `en-us`
+  e esses quatro vão como teclas; o código que ele devolve não foi conferido.
+- Tela de "sem sinal": desligar o computador controlado e ver se o `kvmd` avisa
+  e se o Comet para de mandar quadros.
+- Reconexão: derrubar o Wi-Fi no mstsc e no Windows App.
+- Bitrate adaptativo: numa rede lenta, ver no log `taxa do H.264 ajustada à
+  rede` e se o vídeo não reinicia a cada ajuste.
+- Cliente sem resposta: a conexão é abortada sem o motivo; ver se o mstsc
+  reconecta sozinho quando a rede volta.
+- Instalador: o valor de `RK_VERSION` (`cat /etc/version`); só a chave foi
+  confirmada no firmware.
+- `pendrive.sh`: a resposta de `GET /msd` (`drive.image.name`,
+  `drive.connected`, `storage.images`), o `--ejetar` com outra mídia conectada e
+  o `python3` no `PATH` do SSH.
+- Wake-on-LAN e o envio de arquivos pelo `pendrive.sh`.

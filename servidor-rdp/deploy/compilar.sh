@@ -15,4 +15,4 @@ mkdir -p "$pacote"
 cp "${CARGO_TARGET_DIR:-target}/aarch64-unknown-linux-musl/release/servidor-rdp" deploy/S99rdp deploy/remoto.sh "$pacote/"
 chmod 755 "$pacote/S99rdp" "$pacote/remoto.sh"
 (cd "$pacote" && soma servidor-rdp S99rdp remoto.sh >SHA256SUMS)
-echo "pacote pronto em $pacote"
+echo "pacote pronto em / package ready in $pacote"

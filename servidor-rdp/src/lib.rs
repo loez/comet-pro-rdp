@@ -8,5 +8,7 @@ pub mod kvmd;
 pub mod login;
 pub mod rede;
 pub mod sessao;
+pub mod taxa;
 pub mod trafego;
 pub mod video;
+pub mod wol;

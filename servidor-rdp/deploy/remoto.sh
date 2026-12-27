@@ -16,6 +16,11 @@ modo="$1"
 usuario="${2:-comet}"
 teclado="${3:-us-intl}"
 audio="${4:-}"
+SOCKET="${RDP_KVMD_SOCKET:-/run/kvmd/kvmd.sock}"
+# Vem de quem chamou (instalar.sh); sem isso, inglês.
+idioma="${RDP_IDIOMA:-en}"
+# <português> <inglês>
+m() { if [ "$idioma" = pt ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
 
 parar() {
     [ -x "$SCRIPTS/S99rdp" ] && "$SCRIPTS/S99rdp" stop || true
@@ -45,7 +50,7 @@ partir() {
     if novas | grep -q "aguardando clientes" && ! novas | grep -q "o servidor saiu"; then
         "$SCRIPTS/S99rdp" status && return 0
     fi
-    echo "o serviço não subiu:" >&2
+    m "o serviço não subiu:" "the service did not start:" >&2
     novas | tail -n 5 >&2
     return 1
 }
@@ -97,12 +102,13 @@ voltar_ao_que_estava() {
     sync
     if partir >&2; then
         if [ "$modo" = reverter ]; then
-            echo "a versão que estava no ar foi restaurada" >&2
+            m "a versão que estava no ar foi restaurada" "the version that was running was restored" >&2
         else
-            echo "a versão anterior do programa foi restaurada" >&2
+            m "a versão anterior do programa foi restaurada" "the previous version of the program was restored" >&2
         fi
     else
-        echo "ATENÇÃO: o serviço não voltou; confira com $SCRIPTS/S99rdp status" >&2
+        m "ATENÇÃO: o serviço não voltou; confira com $SCRIPTS/S99rdp status" \
+            "WARNING: the service did not come back; check with $SCRIPTS/S99rdp status" >&2
     fi
 }
 
@@ -122,15 +128,18 @@ ao_sair() {
 # Só atualiza ou reverte o que já existe; confere antes de mexer em qualquer coisa.
 if [ "$modo" = reverter ]; then
     if [ ! -f "$CONF/config" ] || [ ! -x "$BASE/servidor-rdp.anterior" ]; then
-        echo "não há versão anterior para voltar (ela é guardada ao atualizar ou reinstalar)." >&2
-        echo "Nada foi alterado." >&2
+        m "não há versão anterior para voltar (ela é guardada ao atualizar ou reinstalar)." \
+            "there is no previous version to roll back to (it is saved when you update or reinstall)." >&2
+        m "Nada foi alterado." "Nothing was changed." >&2
         exit 1
     fi
 else
     (cd "$ORIGEM" && sha256sum -c SHA256SUMS >/dev/null)
     if [ "$modo" = atualizar ] && { [ ! -f "$CONF/config" ] || [ ! -x "$BASE/servidor-rdp" ]; }; then
-        echo "não há instalação para atualizar (faltam $CONF/config ou $BASE/servidor-rdp)." >&2
-        echo "Rode o instalador sem --atualizar. Nada foi alterado." >&2
+        m "não há instalação para atualizar (faltam $CONF/config ou $BASE/servidor-rdp)." \
+            "there is no installation to update ($CONF/config or $BASE/servidor-rdp is missing)." >&2
+        m "Rode o instalador sem --atualizar. Nada foi alterado." \
+            "Run the installer without --atualizar. Nothing was changed." >&2
         exit 1
     fi
 fi
@@ -142,6 +151,46 @@ if [ "$modo" = nla ]; then
     IFS= read -r senha_rdp
     IFS= read -r senha_kvmd
 fi
+
+# Confere no kvmd a senha que vai ficar gravada: errada, o serviço subiria sem
+# teclado nem mouse. A senha vai pela entrada do curl, fora da linha de comando.
+# Sem como conferir (sem curl, kvmd parado), avisa e segue. O token vence em
+# 60 s; sair encerraria também as sessões abertas na interface Web.
+conferir_senha_do_comet() {
+    resposta=
+    if command -v curl >/dev/null 2>&1 && [ -e "$SOCKET" ]; then
+        resposta="$(printf '%s' "$senha_kvmd" | curl -s --max-time 10 --unix-socket "$SOCKET" \
+            -H 'X-Real-IP: 127.0.0.1' -w '\n%{http_code}' --data-urlencode user=admin \
+            --data-urlencode passwd@- --data expire=60 http://localhost/auth/login)" || resposta=
+    fi
+    case "$(printf '%s\n' "$resposta" | tail -n 1)" in
+        200)
+            # O mesmo critério do servidor: two_step_required verdadeiro ou um
+            # two_step_token na resposta.
+            if printf '%s' "$resposta" | tr '\n' ' ' |
+                grep -Eq '"two_step_token"[[:space:]]*:|"two_step_required"[[:space:]]*:[[:space:]]*true'; then
+                m "a conta admin do Comet exige aprovação em dois passos, que o serviço não atende. Nada foi alterado." \
+                    "the Comet admin account requires two-step approval, which the service cannot do. Nothing was changed." >&2
+                exit 1
+            fi
+            ;;
+        400 | 401 | 403)
+            m "o Comet recusou essa senha do usuário admin (com verificação em duas etapas ligada, a senha sozinha também é recusada). Nada foi alterado." \
+                "the Comet rejected that password for user admin (with two-factor authentication on, the password alone is also rejected). Nothing was changed." >&2
+            exit 1
+            ;;
+        429)
+            m "o Comet bloqueou o login por excesso de tentativas: espere 10 minutos. Nada foi alterado." \
+                "the Comet blocked logins after too many attempts: wait 10 minutes. Nothing was changed." >&2
+            exit 1
+            ;;
+        *)
+            m "aviso: não deu para conferir a senha do Comet; seguindo sem conferir." \
+                "warning: could not check the Comet password; continuing without the check." >&2
+            ;;
+    esac
+}
+[ "$modo" != nla ] || conferir_senha_do_comet
 
 # Grava a configuração nova com outro nome.
 preparar_configuracao() {
@@ -176,8 +225,9 @@ conferir_espaco() {
     preciso=$(($(wc -c <"$ORIGEM/servidor-rdp") / 1024 + 512))
     case "$livre" in '' | *[!0-9]*) return 0 ;; esac
     [ "$livre" -ge "$preciso" ] && return 0
-    echo "sem espaço em $BASE: há $livre KB livres e são precisos $preciso KB." >&2
-    echo "Libere espaço e rode de novo. Nada foi alterado." >&2
+    m "sem espaço em $BASE: há $livre KB livres e são precisos $preciso KB." \
+        "not enough space in $BASE: $livre KB free, $preciso KB needed." >&2
+    m "Libere espaço e rode de novo. Nada foi alterado." "Free some space and run again. Nothing was changed." >&2
     return 1
 }
 
@@ -247,4 +297,5 @@ if [ -f "$GUARDA_BIN" ]; then
     fi
     sync
 fi
-[ "$modo" != reverter ] || echo "versão anterior de volta; a que estava no ar ficou guardada"
+[ "$modo" != reverter ] ||
+    m "versão anterior de volta; a que estava no ar ficou guardada" "previous version restored; the one that was running was saved"

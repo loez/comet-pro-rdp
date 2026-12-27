@@ -23,11 +23,33 @@ impl Teclado {
         }
     }
 
-    pub(super) fn keymap(self) -> &'static str {
+    /// Keymap do kvmd para digitar `texto`, já preparado.
+    ///
+    /// O `en-us` só tem ASCII. Quando há `€ ° § ¿`, vai o `en-us-altgr-intl`,
+    /// que os tem nas mesmas posições AltGr do US-Internacional. No firmware
+    /// 1.10.3, o ASCII usa nele as mesmas teclas do `en-us` (só `\` e `|` têm
+    /// uma segunda opção, a tecla ao lado do Shift esquerdo).
+    pub(super) fn keymap(self, texto: &str) -> &'static str {
         match self {
             Self::Abnt2 => "pt-br",
+            Self::UsInternacional if texto.contains(ALTGR_US) => "en-us-altgr-intl",
             Self::UsInternacional => "en-us",
         }
+    }
+
+    /// Caracteres que o `/hid/print` digitaria na tecla errada neste layout, e
+    /// que por isso vão como teclas, pelo websocket.
+    ///
+    /// No keymap `pt-br` o `°` é Shift+AltGr+0, que no ABNT2 do Windows não dá
+    /// nada; o certo é AltGr+E.
+    pub(super) fn por_teclas(self, c: char) -> bool {
+        self == Self::Abnt2 && c == '°'
+    }
+
+    /// Caracteres que o `/hid/print` só digita com o keymap com AltGr. Se o
+    /// Comet não o tiver, vão como teclas, nas posições do US-Internacional.
+    pub(super) fn so_no_altgr(self, c: char) -> bool {
+        self == Self::UsInternacional && ALTGR_US.contains(&c)
     }
 
     /// Toques que produzem `c` neste layout. `None` se não houver.
@@ -81,12 +103,17 @@ impl Teclado {
         match self {
             // O `₢` não está no keymap `pt-br` do kvmd.
             Self::Abnt2 => c != '₢' && teclas::toques(c).is_some(),
-            // O keymap `en-us` do kvmd só tem ASCII: `€ ° § ¿` ficam de fora
-            // aqui, apesar de o teclado US-Internacional os ter no AltGr.
-            Self::UsInternacional => matches!(c, ' '..='~' | '\n' | '\t') || acentuada(c).is_some(),
+            Self::UsInternacional => {
+                matches!(c, ' '..='~' | '\n' | '\t')
+                    || ALTGR_US.contains(&c)
+                    || acentuada(c).is_some()
+            }
         }
     }
 }
+
+/// Fora do ASCII, o que o US-Internacional dá com o AltGr e é colado.
+const ALTGR_US: [char; 4] = ['€', '°', '§', '¿'];
 
 /// Caracteres tipográficos que nenhum dos teclados tem, trocados pelo texto
 /// simples correspondente. Os invisíveis somem.
@@ -213,10 +240,28 @@ mod testes {
     }
 
     #[test]
+    fn keymap_conforme_o_texto() {
+        let us = Teclado::UsInternacional;
+        assert_eq!(us.keymap("abc 'e"), "en-us");
+        for c in ["€", "°", "§", "¿"] {
+            assert_eq!(us.keymap(c), "en-us-altgr-intl", "{c}");
+        }
+        assert_eq!(Teclado::Abnt2.keymap("€°§¿"), "pt-br");
+        assert!(Teclado::Abnt2.por_teclas('°'));
+        assert!(!Teclado::Abnt2.por_teclas('§'));
+        assert!(!us.por_teclas('°'));
+        for c in ['€', '°', '§', '¿'] {
+            assert!(us.so_no_altgr(c) && us.toques(c).is_some());
+            assert!(!Teclado::Abnt2.so_no_altgr(c));
+        }
+        assert!(!us.so_no_altgr('a'));
+    }
+
+    #[test]
     fn conta_o_que_fica_de_fora() {
         assert_eq!(
             Teclado::UsInternacional.preparar("1€ 2° § ¿ ´ 😀 é"),
-            ("1 2     'e".to_owned(), 6)
+            ("1€ 2° § ¿   'e".to_owned(), 2)
         );
         assert_eq!(
             Teclado::Abnt2.preparar("§° ₢ 😀 ã"),

@@ -8,7 +8,8 @@ origem="$(cd "${1:?uso: testar_instalador.sh <pasta do pacote>}" && pwd)"
 T="$(mktemp -d)"
 export T
 export RDP_BASE="$T/base" RDP_CONF="$T/conf" RDP_SCRIPTS="$T/scripts" RDP_PID="$T/rdp.pid" RDP_LOG="$T/rdp.log"
-trap '"$RDP_SCRIPTS/S99rdp" stop >/dev/null 2>&1 || true; rm -rf "$T"' EXIT
+falso=
+trap '"$RDP_SCRIPTS/S99rdp" stop >/dev/null 2>&1 || true; [ -z "$falso" ] || kill "$falso" 2>/dev/null || true; rm -rf "$T"' EXIT
 
 mkdir -p "$T/bin" "$T/pkg"
 cp -R "$origem/deploy" "$T/pkg/"
@@ -18,6 +19,18 @@ if [ -f "$origem/Cargo.toml" ]; then
     cp "$origem/deploy/S99rdp" "$origem/deploy/remoto.sh" "$T/pkg/deploy/pacote/"
 fi
 cp "$T/pkg/deploy/pacote/S99rdp" "$T/S99rdp.original"
+# Mensagens em português, o firmware testado e um kvmd falso para a senha
+# (precisa de python3 e curl).
+export RDP_IDIOMA=pt RDP_VERSAO_ARQ="$T/versao" RDP_KVMD_SOCKET="$T/kvmd.sock"
+printf 'RK_MODEL=RM10\nRK_VERSION=V1.10.3 release1\n' >"$T/versao"
+python3 -I "$(cd "$(dirname "$0")/.." && pwd)/servidor-rdp/tests/kvmd_falso.py" "$RDP_KVMD_SOCKET" "$T/kvmd.log" &
+falso=$!
+espera=0
+until [ -e "$RDP_KVMD_SOCKET" ]; do
+    espera=$((espera + 1))
+    [ "$espera" -lt 10 ] || { echo "o kvmd falso não subiu" >&2; exit 1; }
+    sleep 1
+done
 cat >"$T/bin/ssh" <<'FIM'
 #!/bin/sh
 shift
@@ -68,7 +81,8 @@ trap 'exit 0' TERM
 while :; do sleep 1 & wait \$!; done"
 }
 instalar() {
-    printf 'senha-de-teste-123\nsenha-de-teste-123\nsenha-do-comet\n' | "$T/pkg/deploy/instalar.sh" aparelho "$@"
+    printf 'senha-de-teste-123\nsenha-de-teste-123\n%s\n' "${senha_do_comet:-certa}" |
+        "$T/pkg/deploy/instalar.sh" aparelho "$@"
 }
 falhou() {
     echo "FALHOU: $1" >&2
@@ -277,8 +291,101 @@ codigo=0
 "$RDP_SCRIPTS/S99rdp" status >"$T/status" || codigo=$?
 [ "$codigo" = 1 ] && grep -qx parado "$T/status" || falhou "status com o serviço parado"
 
+# Senha errada do Comet, firmware não testado e inglês: nada muda no aparelho.
+bom 6
+cp -R "$RDP_CONF" "$T/conf.senha"
+for caso in "errada:recusou essa senha" "bloqueado:excesso de tentativas" "doispassos:dois passos"; do
+    # Em subshell: no modo POSIX, a atribuição antes de uma função continua valendo.
+    if (senha_do_comet="${caso%%:*}" && instalar nla) 2>"$T/erro"; then falhou "instalou com a senha ${caso%%:*}"; fi
+    grep -q "${caso#*:}" "$T/erro" || falhou "sem aviso para a senha ${caso%%:*}"
+    ! grep -q "versao 6" "$RDP_BASE/servidor-rdp" || falhou "trocou o binário com a senha ${caso%%:*}"
+    diff -r "$T/conf.senha" "$RDP_CONF" || falhou "mexeu na configuração com a senha ${caso%%:*}"
+    [ ! -e "$T/remoto" ] || falhou "deixou arquivos temporários"
+done
+if (export RDP_IDIOMA=en && senha_do_comet=errada && instalar nla) 2>"$T/erro"; then falhou "instalou com a senha errada (en)"; fi
+grep -q "rejected that password" "$T/erro" || falhou "sem a mensagem em inglês"
+grep -q "New RDP password" "$T/erro" || falhou "sem a pergunta em inglês"
+
+# false em two_step_required não é dois passos.
+(senha_do_comet=semdoispassos && instalar nla) >/dev/null 2>"$T/erro" || falhou "recusou two_step_required false"
+
+# Formatos do /etc/version aceitos sem perguntar, e um que não se lê.
+for linha in 'RK_VERSION="V1.10.3 release1"' 'RK_VERSION = 1.10.3' 'RK_VERSION=V1.10.3-release1'; do
+    printf '%s\n' "$linha" >"$T/versao"
+    instalar tls >/dev/null 2>"$T/erro" || falhou "firmware recusado: $linha"
+done
+printf 'RK_VERSION=V1.10.30\n' >"$T/versao"
+if instalar tls >/dev/null 2>"$T/erro"; then falhou "aceitou o firmware 1.10.30"; fi
+printf 'outra coisa\n' >"$T/versao"
+if instalar tls >/dev/null 2>"$T/erro"; then falhou "instalou sem saber o firmware"; fi
+grep -q "não deu para ler a versão" "$T/erro" || falhou "sem aviso de versão ilegível"
+
+printf 'RK_VERSION=V1.11.0 release1\n' >"$T/versao"
+if instalar tls 2>"$T/erro"; then falhou "instalou num firmware não testado sem confirmação"; fi
+grep -q "V1.11.0 release1" "$T/erro" || falhou "sem aviso do firmware"
+[ ! -e "$T/remoto" ] || falhou "copiou arquivos para um firmware não confirmado"
+if atualizar 2>"$T/erro"; then falhou "atualizou num firmware não testado sem confirmação"; fi
+instalar tls --aceitar-firmware 2>/dev/null || falhou "--aceitar-firmware"
+# Duas vezes: a versão guardada passa a ser uma que sobe.
+instalar tls --aceitar-firmware >/dev/null 2>&1 || falhou "--aceitar-firmware ao reinstalar"
+reverter >/dev/null || falhou "reverter não depende do firmware"
+printf 'RK_VERSION=V1.10.3 release1\n' >"$T/versao"
+
 bom 0
 instalar nla --sem-audio || falhou "instalação sem áudio"
 if grep -q "^audio" "$RDP_CONF/config"; then falhou "--sem-audio gravou a linha de áudio"; fi
 if "$T/pkg/deploy/instalar.sh" aparelho --atualizar --sem-audio 2>/dev/null; then falhou "--sem-audio aceito com --atualizar"; fi
+# pendrive.sh: a imagem chega inteira ao kvmd e é conectada como CD.
+printf 'conteudo\n' >"$T/arquivo.txt"
+if command -v hdiutil >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1 || command -v genisoimage >/dev/null 2>&1; then
+    : >"$T/kvmd.log"
+    echo certa | "$T/pkg/deploy/pendrive.sh" aparelho "$T/arquivo.txt" >/dev/null 2>&1 || falhou "pendrive.sh"
+    grep '/msd/write' "$T/kvmd.log" | grep -qv '"bytes": 0' || falhou "a imagem não chegou ao kvmd"
+    grep -q '"cdrom": "1"' "$T/kvmd.log" || falhou "a imagem não foi escolhida como CD"
+    [ "$(grep -c '"connected": "1"' "$T/kvmd.log")" = 1 ] || falhou "o drive não foi conectado"
+fi
+controle() { curl -s --max-time 5 --unix-socket "$RDP_KVMD_SOCKET" -X POST "http://localhost/_/$1" >/dev/null; }
+pendrive() { echo certa | "$T/pkg/deploy/pendrive.sh" "$@"; }
+if command -v hdiutil >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1 || command -v genisoimage >/dev/null 2>&1; then
+    # Pasta com barra no fim vai como pasta; dois itens de mesmo nome, não.
+    mkdir -p "$T/a/pasta" "$T/b/pasta"
+    printf 'x\n' >"$T/a/pasta/um.txt"
+    if pendrive aparelho "$T/a/pasta/" "$T/b/pasta" >/dev/null 2>"$T/erro"; then falhou "pendrive.sh aceitou nomes repetidos"; fi
+    grep -q "dois itens com o nome 'pasta'" "$T/erro" || falhou "pendrive.sh sem aviso de nome repetido"
+    if pendrive aparelho "$T/a/pasta/." >/dev/null 2>&1; then falhou "pendrive.sh aceitou '.'"; fi
+    # Falta de espaço e outra falha têm mensagens diferentes.
+    controle "msd_falha?codigo=507"
+    if pendrive aparelho "$T/arquivo.txt" >/dev/null 2>"$T/erro"; then falhou "pendrive.sh ignorou o 507"; fi
+    grep -q "sem espaço no Comet" "$T/erro" || falhou "pendrive.sh sem aviso de falta de espaço"
+    controle "msd_falha?codigo=500"
+    if pendrive aparelho "$T/arquivo.txt" >/dev/null 2>"$T/erro"; then falhou "pendrive.sh ignorou o 500"; fi
+    grep -q "HTTP 500" "$T/erro" && ! grep -q "sem espaço" "$T/erro" || falhou "pendrive.sh culpou o espaço pelo 500"
+    # O token invalidado no meio do envio: entra de novo e conclui.
+    : >"$T/kvmd.log"
+    controle expirar
+    pendrive aparelho "$T/arquivo.txt" >/dev/null 2>"$T/erro" || falhou "pendrive.sh não entrou de novo"
+    [ "$(grep -c '"tipo": "login"' "$T/kvmd.log")" = 2 ] || falhou "pendrive.sh: esperava um segundo login"
+fi
+# Outra mídia conectada não é tocada.
+controle "msd_conectada?imagem=instalador.iso"
+: >"$T/kvmd.log"
+if pendrive --ejetar aparelho >/dev/null 2>"$T/erro"; then falhou "--ejetar disse sucesso com outra mídia"; fi
+grep -q "outra mídia" "$T/erro" || falhou "--ejetar sem aviso de outra mídia"
+! grep -q '/msd/' "$T/kvmd.log" || falhou "--ejetar mexeu em outra mídia"
+# Solta, ela fica; a imagem do script é apagada, e da segunda vez não há nada.
+curl -s --max-time 5 --unix-socket "$RDP_KVMD_SOCKET" -H 'X-Real-IP: 127.0.0.1' --data 'user=admin&passwd=certa' \
+    http://localhost/auth/login | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' >"$T/token"
+curl -s --max-time 5 --unix-socket "$RDP_KVMD_SOCKET" -H "Token: $(cat "$T/token")" -X POST \
+    "http://localhost/msd/set_connected?connected=0" >/dev/null
+
+: >"$T/kvmd.log"
+if echo errada | "$T/pkg/deploy/pendrive.sh" --ejetar aparelho >/dev/null 2>"$T/erro"; then falhou "pendrive.sh aceitou a senha errada"; fi
+grep -q "recusou o login" "$T/erro" || falhou "pendrive.sh sem aviso de senha errada"
+! grep -q '/msd/' "$T/kvmd.log" || falhou "pendrive.sh mexeu na mídia sem login"
+echo certa | "$T/pkg/deploy/pendrive.sh" --ejetar aparelho >/dev/null || falhou "pendrive.sh --ejetar"
+if command -v hdiutil >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1 || command -v genisoimage >/dev/null 2>&1; then
+    grep -q '/msd/remove' "$T/kvmd.log" || falhou "--ejetar não apagou a imagem"
+fi
+pendrive --ejetar aparelho >"$T/erro" || falhou "--ejetar sem nada"
+grep -q "nada a ejetar" "$T/erro" || falhou "--ejetar disse que apagou sem haver imagem"
 echo "instalador: ok"

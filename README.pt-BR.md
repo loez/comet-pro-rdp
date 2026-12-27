@@ -29,11 +29,18 @@ Implementado, mas **não confirmado**:
 - Áudio: o servidor envia, mas o som no cliente não foi conferido.
 - Modo TLS (só o NLA foi usado no aparelho).
 - Acesso pelo Tailscale do Comet de fora de casa.
+- Acrescentado na v0.4.0 e nunca usado no aparelho: a reconexão sozinha
+  depois de uma queda de rede, a tela de "sem sinal", o bitrate adaptativo,
+  `€ ° § ¿` na colagem, o Wake-on-LAN, o drive USB virtual e as conferências do
+  instalador.
 
 Não há suporte a:
 
 - Copiar do computador controlado para o cliente.
-- Transferir arquivos.
+- Arrastar ou colar arquivos no cliente RDP (há outro caminho em
+  [Enviar arquivos](#enviar-arquivos-drive-virtual)).
+- Mudar a resolução da tela remota conforme a janela do cliente: a imagem tem a
+  resolução que o computador controlado gera.
 - Mais de uma sessão por vez.
 
 ## Compatibilidade de clientes
@@ -41,18 +48,25 @@ Não há suporte a:
 O cliente precisa aceitar H.264 (AVC420) no canal gráfico do RDP. Quem não
 aceita é desconectado.
 
-| Cliente | Situação |
+| Cliente | Imagem | Teclado e mouse | Colar texto | Observações |
+|---|---|---|---|---|
+| Windows App no macOS | sim | sim | sim (um link) | NLA. O login **ainda não foi reconfirmado** depois da última atualização de segurança. |
+| `mstsc` (Área de Trabalho Remota do Windows) | sim | sim | sim | Usado em 25/12/2026. |
+| Windows App no Android | **não** | **não** | **não** | Não aceita H.264, e o servidor desconecta. |
+| Qualquer outro cliente | não testado | não testado | não testado | |
+
+| Aparelho | Situação |
 |---|---|
-| Windows App no macOS | Funcionou: imagem, teclado, mouse e colagem de um link. O login **ainda não foi reconfirmado** depois da última atualização de segurança. |
-| Windows App no Android | **Não funciona**: não aceita H.264, e o servidor desconecta. |
-| `mstsc` (Área de Trabalho Remota do Windows) | Funcionou (25/12/2026): imagem, teclado, mouse e colagem. |
-| Qualquer outro cliente | Não testado. |
+| Comet Pro (GL-RM10), firmware 1.10.3 | Testado, numa única unidade. |
+| Comet Pro, firmware 1.11.0 (em teste pela GL.iNet) | Não testado. O instalador pergunta antes de seguir. |
+| Outros KVMs da GL.iNet | Não testados, e não se espera que funcionem sem mudanças. |
 
 ## Requisitos
 
 **No Comet Pro**
 
-- Firmware 1.10.3 (o único testado; o instalador não confere).
+- Firmware 1.10.3 (o único testado). Em outra versão o instalador avisa e pede
+  para digitar `SIM`, ou que se passe `--aceitar-firmware`.
 - Acesso SSH como `root` com a sua chave em `/root/.ssh/authorized_keys`.
 - Login em dois passos desligado: o serviço não consegue concluí-lo.
 
@@ -121,7 +135,9 @@ descritos abaixo.
    O script compila um binário estático, copia para o Comet e inicia o serviço,
    que também volta a iniciar quando o aparelho é ligado. No modo NLA ele pede,
    nesta ordem, uma senha nova para o RDP (duas vezes, com 12 caracteres ou
-   mais) e a senha atual do `admin` do Comet.
+   mais) e a senha atual do `admin` do Comet, conferida no aparelho antes de
+   qualquer mudança. As mensagens saem em português quando o sistema está em
+   português e em inglês nos outros casos (`RDP_IDIOMA=pt` ou `en` força um).
 
 5. No cliente RDP, conecte em `<ip-do-comet>` (porta 3389). O certificado é
    autoassinado, então o cliente vai avisar.
@@ -205,7 +221,9 @@ Há uma sessão por vez.
 A colagem é uma digitação simulada, não uma área de transferência de verdade: só
 texto puro, até 4096 bytes (UTF-8). Texto maior é ignorado por inteiro. Roda uma
 colagem por vez: repita o atalho para cancelar. Caracteres que não dá para
-digitar (como `€` ou `°`) ficam de fora, e o log diz quantos.
+digitar ficam de fora, e o log diz quantos. Com `us-intl`, `€ ° § ¿` são
+digitados com AltGr; o `abnt2` tem `°` e `§`, mas não tem tecla para `€` nem
+`¿`.
 
 ### Colar com Ctrl+V
 
@@ -256,6 +274,35 @@ controlado** usa. Se não bater, o texto colado sai trocado.
 
 Não há outros layouts. A mesma opção vale para o texto que o cliente envia como
 caracteres Unicode (como fazem alguns teclados virtuais).
+
+### Ajustes opcionais
+
+Acrescente em `/etc/kvmd/user/rdp/config` e reinicie o serviço. Versões
+anteriores recusam chaves que não conhecem: apague as linhas antes de usar
+`--reverter`.
+
+| Linha | Padrão | Efeito |
+|---|---|---|
+| `bitrate-adaptativo = sim` | `nao` | Baixa o bitrate do vídeo quando a rede não dá conta e sobe de novo depois, sem passar de `bitrate` nem descer de 2000 kbps. Ao desconectar, volta o valor configurado. |
+| `aviso-sem-sinal = nao` | `sim` | Desliga a tela de "sem sinal de vídeo", que aparece quando o `kvmd` informa falta de sinal e não chega quadro por 3 segundos. |
+| `reconectar = nao` | `sim` | Desliga a reconexão automática. Com ela (só no modo NLA), o cliente volta sozinho depois de uma queda de rede, em vez de mostrar erro. Porém, um cliente que foi substituído enquanto estava sem rede pode voltar com a senha salva e derrubar quem assumiu; `reconectar = nao` evita. |
+| `acordar = aa:bb:cc:dd:ee:ff` | nenhum | Manda Wake-on-LAN para esses endereços (separados por espaço) quando uma sessão começa. O computador precisa estar com o Wake-on-LAN ligado e na rede do Comet. |
+
+### Enviar arquivos (drive virtual)
+
+O `pendrive.sh` põe os arquivos numa imagem de disco, envia ao Comet por SSH e a
+conecta ao computador controlado como um drive de CD/DVD somente de leitura:
+
+```sh
+./deploy/pendrive.sh <ip-do-comet> relatorio.pdf instaladores/   # no pacote da Release
+./deploy/pendrive.sh --ejetar <ip-do-comet>                      # desconecta e apaga
+```
+
+A partir do código é `./servidor-rdp/deploy/pendrive.sh`. Ele pede a senha do
+`admin` do Comet, precisa de `hdiutil` (macOS), `xorriso` ou `genisoimage`, e
+o envio toma o lugar do que estiver conectado em Virtual Media na interface Web
+(o `--ejetar` não mexe em mídia que não seja a dele). Vai só
+do seu computador para o controlado.
 
 ### Diagnóstico
 
@@ -402,10 +449,11 @@ computador controlado. Detalhes:
   comuns, a repetição do cliente faz isso). Por um proxy ou VPN que confirme o
   TCP no lugar do cliente, a parada não é percebida.
 - Se a rede do cliente cair por mais de uns 20 a 30 segundos, a sessão é
-  encerrada e é preciso reconectar.
-- Numa rede mais lenta que o bitrate do vídeo, a imagem ainda pula; o bitrate
-  não se adapta. Com `bitrate` na configuração, ele é reaplicado quando o sinal
-  de vídeo volta, por cima de uma escolha feita na interface Web.
+  encerrada e é preciso reconectar (no modo NLA o cliente tenta sozinho).
+- Numa rede mais lenta que o bitrate do vídeo, a imagem pula, a menos que se
+  ligue `bitrate-adaptativo = sim`. Com `bitrate` na configuração, ele é
+  reaplicado quando o sinal de vídeo volta, por cima de uma escolha feita na
+  interface Web.
 - Uma dependência (`picky-krb`) vai como cópia corrigida em
   `servidor-rdp/vendor/` até sair uma versão com a correção.
 - Se o `iptables` faltar ou falhar, o serviço sobe mesmo assim, sem o filtro.

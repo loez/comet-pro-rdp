@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use ironrdp_egfx::annex_b::{AccessUnit, ParameterSets};
@@ -19,8 +19,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::comum::Dimensoes;
-use crate::video::{FluxoVideo, FonteVideo, Quadro};
+use crate::comum::{Dimensoes, EstadoVideo};
+use crate::taxa::Adaptacao;
+use crate::trafego::Trafego;
+use crate::video::{FluxoVideo, FonteVideo, Quadro, aviso};
 
 /// Janela mínima de quadros sem confirmação (cerca de 100 ms a 60 fps).
 const EM_VOO: u32 = 6;
@@ -42,6 +44,8 @@ const SEM_RESPOSTA: Duration = Duration::from_secs(10);
 const RESUMO: Duration = Duration::from_secs(30);
 /// Silêncio da fonte que merece aviso.
 const FONTE_PARADA: Duration = Duration::from_secs(5);
+/// Sem quadros por este tempo, com o kvmd dizendo que não há sinal, entra o aviso.
+const ANTES_DO_AVISO: Duration = Duration::from_secs(3);
 
 type Remetente = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
 
@@ -89,6 +93,16 @@ impl GraphicsPipelineHandler for Negociacao {
     }
 }
 
+/// O que a sessão de vídeo faz além de repassar os quadros.
+#[derive(Clone, Default)]
+pub struct OpcoesVideo {
+    /// Teto do bitrate adaptativo, em kbit/s; `0`: taxa fixa.
+    pub taxa_maxima: u32,
+    /// Mostra um aviso quando não há sinal de vídeo.
+    pub aviso_sem_sinal: bool,
+    pub estado: EstadoVideo,
+}
+
 pub struct Tela {
     remetente: Remetente,
     /// Um só para todas as conexões: há uma sessão por vez.
@@ -96,6 +110,13 @@ pub struct Tela {
     fonte: Arc<dyn FonteVideo>,
     dimensoes: Dimensoes,
     ocultar_ponteiro: bool,
+    opcoes: OpcoesVideo,
+}
+
+impl Tela {
+    pub fn opcoes(&mut self, opcoes: OpcoesVideo) {
+        self.opcoes = opcoes;
+    }
 }
 
 pub fn criar_video(
@@ -115,6 +136,7 @@ pub fn criar_video(
         fonte,
         dimensoes,
         ocultar_ponteiro,
+        opcoes: OpcoesVideo::default(),
     };
     (grafico, tela)
 }
@@ -134,12 +156,15 @@ impl RdpServerDisplay for Tela {
         if let Some(grafico) = ctx.gfx_handle.clone() {
             match self.fonte.abrir() {
                 Ok(fluxo) => {
+                    let enlace = self.opcoes.estado.enlace.lock();
                     let envio = Envio {
+                        enlace: enlace.unwrap_or_else(|e| e.into_inner()).clone(),
                         grafico,
                         remetente: Arc::clone(&self.remetente),
                         dimensoes: self.dimensoes.clone(),
                         suprimido: Arc::clone(&ctx.display_suppressed),
                         confirmado: Arc::clone(&self.confirmado),
+                        opcoes: self.opcoes.clone(),
                     };
                     info!("vídeo iniciado");
                     tarefa = Some((tokio::spawn(envio.transmitir(fluxo)), Instant::now()));
@@ -294,6 +319,9 @@ struct Envio {
     dimensoes: Dimensoes,
     suprimido: Arc<std::sync::atomic::AtomicBool>,
     confirmado: Arc<Notify>,
+    opcoes: OpcoesVideo,
+    /// O enlace com o cliente desta sessão.
+    enlace: Weak<Trafego>,
 }
 
 /// Quanto pode estar a caminho: o suficiente para não parar a 60 fps enquanto
@@ -356,9 +384,50 @@ struct Estado {
     suprimido: bool,
     descartados: u64,
     medidor: Medidor,
+    adaptacao: Option<Adaptacao>,
+    /// O aviso de "sem sinal" está na tela.
+    avisando: bool,
 }
 
 impl Estado {
+    fn novo(inicio: Instant) -> Self {
+        Self {
+            fila: VecDeque::new(),
+            janela: Janela::default(),
+            parametros: ParameterSets::default(),
+            superficie: None,
+            esperando_idr: true,
+            suprimido: false,
+            descartados: 0,
+            medidor: Medidor::novo(inicio),
+            adaptacao: None,
+            avisando: false,
+        }
+    }
+
+    /// Põe o aviso na fila, se o kvmd diz que não há sinal e a fonte parou.
+    fn avisar(&mut self, sem_sinal: bool, agora: Instant) {
+        let parada = agora.saturating_duration_since(self.medidor.ultimo_quadro);
+        if self.avisando || self.suprimido || !sem_sinal || parada < ANTES_DO_AVISO {
+            return;
+        }
+        info!("sem sinal de vídeo: mostrando o aviso");
+        self.avisando = true;
+        self.fila.clear();
+        // O que vier da fonte depois precisa começar num IDR.
+        self.esperando_idr = true;
+        // Direto na fila: os parâmetros dele não são os da fonte.
+        self.fila
+            .extend(aviso::quadros().map(|quadro| (quadro, agora)));
+    }
+
+    /// A fonte voltou: tira o aviso e recomeça num IDR.
+    fn retomar(&mut self, pedir_idr: &crate::video::PedidoIdr) {
+        if std::mem::take(&mut self.avisando) {
+            self.ressincronizar(pedir_idr);
+        }
+    }
+
     fn enfileirar(
         &mut self,
         mut quadro: Quadro,
@@ -385,6 +454,7 @@ impl Estado {
         }
         if self.fila.len() >= FILA_MAXIMA {
             self.descartados += self.fila.len() as u64 + 1;
+            self.congestionou();
             self.ressincronizar(pedir_idr);
             return;
         }
@@ -399,6 +469,8 @@ impl Estado {
         if suprimido {
             self.fila.clear();
             self.esperando_idr = true;
+            // Na volta, o aviso é mandado de novo se ainda for o caso.
+            self.avisando = false;
         } else {
             pedir_idr.pedir();
         }
@@ -416,7 +488,17 @@ impl Estado {
         });
         if vencida {
             self.descartados += self.fila.len() as u64;
+            self.congestionou();
+            // Se o aviso venceu sem sair, é mandado de novo.
+            self.avisando = false;
             self.ressincronizar(pedir_idr);
+        }
+    }
+
+    /// A rede não deu conta: um quadro venceu ou a fila encheu.
+    fn congestionou(&mut self) {
+        if let Some(adaptacao) = &mut self.adaptacao {
+            adaptacao.descartou();
         }
     }
 
@@ -435,16 +517,14 @@ impl Envio {
             grafico: Arc::clone(&self.grafico),
         };
         let inicio = Instant::now();
-        let mut estado = Estado {
-            fila: VecDeque::new(),
-            janela: Janela::default(),
-            parametros: ParameterSets::default(),
-            superficie: None,
-            esperando_idr: true,
-            suprimido: false,
-            descartados: 0,
-            medidor: Medidor::novo(inicio),
-        };
+        let mut estado = Estado::novo(inicio);
+        let maxima = self.opcoes.taxa_maxima;
+        estado.adaptacao = (maxima > 0).then(|| Adaptacao::nova(maxima, inicio));
+        // Uma sessão nova começa na taxa configurada. Com a taxa fixa, nem avisa:
+        // um aviso geraria um pedido ao kvmd.
+        if maxima > 0 {
+            self.opcoes.estado.taxa.send_replace(None);
+        }
         // Reavalia a janela mesmo sem quadro novo.
         let mut relogio = tokio::time::interval(Duration::from_millis(5));
         fluxo.idr.pedir();
@@ -468,13 +548,28 @@ impl Envio {
                 if let Some(silencio) = estado.medidor.recebido(Instant::now()) {
                     info!(segundos = silencio.as_secs(), "os quadros voltaram");
                 }
+                estado.retomar(&fluxo.idr);
                 estado.enfileirar(quadro, Instant::now(), &fluxo.idr);
                 estado.medidor.fila_maxima = estado.medidor.fila_maxima.max(estado.fila.len());
+            }
+            if self.opcoes.aviso_sem_sinal {
+                let sem_sinal = self.opcoes.estado.sem_sinal.load(Ordering::Relaxed);
+                estado.avisar(sem_sinal, Instant::now());
             }
             if !self.escoar(&mut estado, &fluxo, inicio) {
                 return;
             }
+            self.adaptar(&mut estado);
             self.relatar(&mut estado);
+        }
+    }
+
+    fn adaptar(&self, estado: &mut Estado) {
+        let Some(adaptacao) = &mut estado.adaptacao else {
+            return;
+        };
+        if let Some(taxa) = adaptacao.avaliar(Instant::now()) {
+            self.opcoes.estado.taxa.send_replace(Some(taxa));
         }
     }
 
@@ -507,6 +602,9 @@ impl Envio {
             idrs = resumo.idrs,
             janela_minimizada = self.suprimido.load(Ordering::Relaxed),
             sem_quadros_ha_s = parada.as_secs(),
+            largura = estado.superficie.map_or(0, |s| s.1),
+            altura = estado.superficie.map_or(0, |s| s.2),
+            taxa_adaptada = estado.adaptacao.as_ref().map_or(0, Adaptacao::atual),
             "resumo do vídeo"
         );
     }
@@ -516,6 +614,10 @@ impl Envio {
         let (mensagens, canal) = {
             let mut servidor = self.grafico.lock().unwrap();
             if !servidor.is_ready() {
+                // Fila vencida antes de o canal abrir não é problema de rede.
+                if let Some(adaptacao) = &mut estado.adaptacao {
+                    adaptacao.zerar();
+                }
                 return true;
             }
             if !servidor.supports_avc420() {
@@ -531,7 +633,7 @@ impl Envio {
             if antes.is_some_and(|antes| !servidor.expire_frames(antes).is_empty()) {
                 drop(servidor);
                 warn!("cliente sem confirmar quadros");
-                self.desconectar("cliente sem resposta");
+                self.derrubar("cliente sem resposta");
                 return false;
             }
             if let Some(rtt) = servidor.qoe_snapshot().filter(|q| q.total_rtt_samples > 0) {
@@ -541,7 +643,7 @@ impl Envio {
             }
             servidor.set_max_frames_in_flight(estado.janela.quadros());
             estado.vencer(Instant::now(), &fluxo.idr);
-            while let Some((quadro, _)) = estado.fila.front() {
+            while let Some(&(ref quadro, entrada)) = estado.fila.front() {
                 if servidor.should_backpressure()
                     || !estado.janela.cabe(servidor.frames_in_flight())
                 {
@@ -572,6 +674,9 @@ impl Envio {
                     Ok(_) => {
                         estado.medidor.enviado(quadro.dados.len(), quadro.idr);
                         estado.janela.enviado(quadro.dados.len());
+                        if let Some(adaptacao) = &mut estado.adaptacao {
+                            adaptacao.enviado(entrada.elapsed());
+                        }
                         estado.fila.pop_front();
                     }
                     Err(erro) => {
@@ -609,6 +714,18 @@ impl Envio {
             .is_some_and(|r| r.send(evento).is_ok())
     }
 
+    /// Para um cliente que sumiu: aborta a conexão sem mandar o motivo. Um
+    /// Set Error Info enfileirado poderia chegar quando a rede voltasse, e
+    /// quem o recebe não usa o cookie de reconexão.
+    fn derrubar(&self, motivo: &str) {
+        if self.enlace.upgrade().is_some_and(|e| e.abortar()) {
+            info!(motivo, "conexão abortada");
+        } else {
+            // Sem socket para fechar, resta pedir ao servidor.
+            self.desconectar(motivo);
+        }
+    }
+
     fn desconectar(&self, motivo: &str) {
         // `Disconnect` é ignorado sem cliente; `Quit` pararia o servidor.
         info!(motivo, "desconectando o cliente");
@@ -635,16 +752,7 @@ mod testes {
     ) -> Simulacao {
         let inicio = Instant::now();
         let ms = Duration::from_millis(1);
-        let mut estado = Estado {
-            fila: VecDeque::new(),
-            janela: Janela::default(),
-            parametros: ParameterSets::default(),
-            superficie: None,
-            esperando_idr: true,
-            suprimido: false,
-            descartados: 0,
-            medidor: Medidor::novo(inicio),
-        };
+        let mut estado = Estado::novo(inicio);
         let pedido = crate::video::PedidoIdr::default();
         pedido.pedir();
         // (instante da confirmação, instante do envio)
@@ -755,16 +863,7 @@ mod testes {
     fn fila_vence_pela_idade() {
         let (t, ms) = (Instant::now(), Duration::from_millis);
         let pedido = crate::video::PedidoIdr::default();
-        let mut estado = Estado {
-            fila: VecDeque::new(),
-            janela: Janela::default(),
-            parametros: ParameterSets::default(),
-            superficie: None,
-            esperando_idr: true,
-            suprimido: false,
-            descartados: 0,
-            medidor: Medidor::novo(t),
-        };
+        let mut estado = Estado::novo(t);
         let quadro = |idr| Quadro {
             dados: Vec::new(),
             idr,
@@ -802,6 +901,8 @@ mod testes {
             dimensoes: Dimensoes::nova(1920, 1080),
             suprimido: Arc::default(),
             confirmado: Arc::default(),
+            opcoes: OpcoesVideo::default(),
+            enlace: Weak::new(),
         };
         let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
         let fluxo = FluxoVideo {
@@ -842,6 +943,80 @@ mod testes {
         Arc::new(Mutex::new(servidor))
     }
 
+    /// Envio sem vídeo, ligado a `enlace`, e o que ele pede ao servidor.
+    fn envio_com(
+        opcoes: OpcoesVideo,
+        enlace: Weak<Trafego>,
+    ) -> (Envio, tokio::sync::mpsc::UnboundedReceiver<ServerEvent>) {
+        let (eventos, recebidos) = tokio::sync::mpsc::unbounded_channel();
+        let envio = Envio {
+            grafico: grafico_pronto(),
+            remetente: Arc::new(Mutex::new(Some(eventos))),
+            dimensoes: Dimensoes::nova(1920, 1080),
+            suprimido: Arc::default(),
+            confirmado: Arc::default(),
+            opcoes,
+            enlace,
+        };
+        (envio, recebidos)
+    }
+
+    #[tokio::test]
+    async fn cliente_sem_resposta_cai_sem_receber_o_motivo() {
+        use tokio::io::AsyncReadExt as _;
+
+        let trafegos = crate::trafego::Trafegos::default();
+        let mut fonte = crate::rede::Fonte::ouvir("127.0.0.1:0".parse().unwrap())
+            .unwrap()
+            .observando(trafegos.clone());
+        let destino = fonte.endereco().unwrap();
+        let (aceito, cliente) = tokio::join!(
+            ironrdp_server::ConnectionSource::accept(&mut fonte),
+            tokio::net::TcpStream::connect(destino)
+        );
+        let mut servidor = aceito.unwrap().unwrap().stream;
+        let mut cliente = cliente.unwrap();
+        let trafego = trafegos.tomar(cliente.local_addr().unwrap()).unwrap();
+        let (envio, mut recebidos) = envio_com(OpcoesVideo::default(), Arc::downgrade(&trafego));
+
+        envio.derrubar("teste");
+        assert!(recebidos.try_recv().is_err(), "pediu o envio do motivo");
+        let prazo = Duration::from_secs(3);
+        let mut resto = [0; 16];
+        // O servidor vê o fim na leitura, e o cliente não recebe dado nenhum.
+        let lido = tokio::time::timeout(prazo, servidor.read(&mut resto)).await;
+        assert!(matches!(lido, Ok(Ok(0) | Err(_))), "{lido:?}");
+        drop(servidor);
+        let lido = tokio::time::timeout(prazo, cliente.read(&mut resto)).await;
+        assert!(matches!(lido, Ok(Ok(0) | Err(_))), "{lido:?}");
+        // Sem socket, ainda desconecta pelo servidor.
+        envio.derrubar("teste");
+        assert!(matches!(
+            recebidos.try_recv(),
+            Ok(ServerEvent::Disconnect(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn taxa_fixa_nao_avisa_o_kvmd() {
+        for (maxima, avisa) in [(0, false), (20_000, true)] {
+            let opcoes = OpcoesVideo {
+                taxa_maxima: maxima,
+                ..Default::default()
+            };
+            let taxa = opcoes.estado.taxa.subscribe();
+            let (envio, _recebidos) = envio_com(opcoes, Weak::new());
+            let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
+            let tarefa = tokio::spawn(envio.transmitir(FluxoVideo {
+                quadros: recepcao,
+                idr: Default::default(),
+            }));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(taxa.has_changed().unwrap(), avisa, "{maxima}");
+            tarefa.abort();
+        }
+    }
+
     #[tokio::test]
     async fn janela_minimizada_nao_pede_idr_ate_voltar() {
         let suprimido = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -852,6 +1027,8 @@ mod testes {
             dimensoes: Dimensoes::nova(1920, 1080),
             suprimido: Arc::clone(&suprimido),
             confirmado: Arc::default(),
+            opcoes: OpcoesVideo::default(),
+            enlace: Weak::new(),
         };
         let (quadros, recepcao) = tokio::sync::mpsc::channel(1);
         let pedido = crate::video::PedidoIdr::default();
@@ -917,6 +1094,8 @@ mod testes {
             dimensoes: Dimensoes::nova(64, 64),
             suprimido: Arc::default(),
             confirmado,
+            opcoes: OpcoesVideo::default(),
+            enlace: Weak::new(),
         };
         let (quadros, recepcao) = tokio::sync::mpsc::channel(16);
         // Cinco quadros além da janela, que ficam na fila.
@@ -950,6 +1129,111 @@ mod testes {
             assert_eq!(antes.elapsed(), Duration::ZERO, "confirmação {quadro}");
         }
         tarefa.abort();
+    }
+
+    #[test]
+    fn o_aviso_so_entra_sem_sinal_e_com_a_fonte_parada() {
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let pedido = crate::video::PedidoIdr::default();
+        let mut estado = Estado::novo(t);
+        estado.avisar(true, t + s(2));
+        // Fonte parada com sinal (ou sem informação): nada muda na tela.
+        estado.avisar(false, t + s(60));
+        assert!(estado.fila.is_empty());
+        estado.avisar(true, t + s(3));
+        assert_eq!(estado.fila.len(), 2);
+        estado.avisar(true, t + s(4));
+        assert_eq!(estado.fila.len(), 2, "o aviso vai uma vez só");
+        // A fonte volta: o aviso sai e o primeiro quadro tem de ser um IDR.
+        estado.retomar(&pedido);
+        assert!(estado.fila.is_empty() && estado.esperando_idr && pedido.tomar());
+        estado.retomar(&pedido);
+        assert!(!pedido.tomar());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn aviso_de_sem_sinal_chega_ao_cliente() {
+        let (eventos, mut recebidos) = tokio::sync::mpsc::unbounded_channel();
+        let opcoes = OpcoesVideo {
+            aviso_sem_sinal: true,
+            ..Default::default()
+        };
+        opcoes.estado.sem_sinal.store(true, Ordering::Relaxed);
+        let envio = Envio {
+            grafico: grafico_pronto(),
+            remetente: Arc::new(Mutex::new(Some(eventos))),
+            dimensoes: Dimensoes::nova(1280, 720),
+            suprimido: Arc::default(),
+            confirmado: Arc::default(),
+            opcoes,
+            enlace: Weak::new(),
+        };
+        let dimensoes = envio.dimensoes.clone();
+        let (_quadros, recepcao) = tokio::sync::mpsc::channel(1);
+        // O relógio do medidor é o real: a espera também.
+        tokio::time::resume();
+        let tarefa = tokio::spawn(envio.transmitir(FluxoVideo {
+            quadros: recepcao,
+            idr: Default::default(),
+        }));
+        let evento = tokio::time::timeout(ANTES_DO_AVISO * 2, recebidos.recv()).await;
+        assert!(matches!(evento, Ok(Some(ServerEvent::Egfx(_)))));
+        assert_eq!(dimensoes.obter(), (1920, 1080));
+        tarefa.abort();
+    }
+
+    /// Enlace mais lento que a taxa: a adaptação tem de acabar com os descartes.
+    #[test]
+    fn a_taxa_adaptada_cabe_no_enlace() {
+        let inicio = Instant::now();
+        let ms = Duration::from_millis(1);
+        let pedido = crate::video::PedidoIdr::default();
+        let mut estado = Estado::novo(inicio);
+        estado.adaptacao = Some(Adaptacao::nova(20_000, inicio));
+        // 8 Mbit/s de rede para um teto de 20.
+        let banda = 1_000_000.0;
+        let mut enlace_livre = inicio;
+        let mut em_voo: VecDeque<Instant> = VecDeque::new();
+        let (mut taxa, mut antes, mut menor) = (20_000, 0, 20_000);
+        for passo in 0..60_000u64 {
+            let agora = inicio + ms * passo as u32;
+            while em_voo.front().is_some_and(|&c| c <= agora) {
+                em_voo.pop_front();
+            }
+            if passo * 60 / 1000 != (passo + 1) * 60 / 1000 {
+                let quadro = Quadro {
+                    dados: vec![0; taxa as usize * 1000 / 8 / 60],
+                    idr: pedido.tomar() || passo == 0,
+                    largura: 1,
+                    altura: 1,
+                };
+                estado.enfileirar(quadro, agora, &pedido);
+            }
+            estado.vencer(agora, &pedido);
+            while estado.janela.cabe(em_voo.len() as u32) {
+                let Some((q, entrada)) = estado.fila.pop_front() else {
+                    break;
+                };
+                let transmissao = Duration::from_secs_f64(q.dados.len() as f64 / banda);
+                enlace_livre = enlace_livre.max(agora) + transmissao;
+                em_voo.push_back(enlace_livre + ms * 10);
+                estado.janela.enviado(q.dados.len());
+                if let Some(a) = &mut estado.adaptacao {
+                    a.enviado(agora - entrada);
+                }
+            }
+            if let Some(nova) = estado.adaptacao.as_mut().and_then(|a| a.avaliar(agora)) {
+                taxa = nova;
+                menor = menor.min(nova);
+            }
+            if passo == 30_000 {
+                antes = estado.descartados;
+            }
+        }
+        // Nos últimos 30 s, só o que as tentativas de subir custam.
+        let depois = estado.descartados - antes;
+        assert!(menor < 9000, "{menor}");
+        assert!(depois < 150, "{depois} descartes, taxa {taxa}");
     }
 
     #[test]

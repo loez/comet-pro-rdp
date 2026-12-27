@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use ironrdp_connector::{ClientConnector, Config, Credentials, DesktopSize};
 use ironrdp_pdu::rdp::headers::{ShareControlHeader, ShareControlPdu, ShareDataPdu};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+use ironrdp_pdu::rdp::session_info::InfoData;
 use ironrdp_pdu::{gcc, mcs, x224::X224};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::danger::{
@@ -138,11 +139,33 @@ impl Ambiente {
     }
 }
 
+/// O PDU com o cookie de reconexão automática.
+fn e_cookie(bytes: &[u8]) -> bool {
+    let Ok(X224(dados)) = ironrdp_core::decode::<X224<mcs::SendDataIndication<'_>>>(bytes) else {
+        return false;
+    };
+    let Ok(controle) = ironrdp_core::decode::<ShareControlHeader>(&dados.user_data) else {
+        return false;
+    };
+    let ShareControlPdu::Data(dados) = controle.share_control_pdu else {
+        return false;
+    };
+    matches!(
+        dados.share_data_pdu,
+        ShareDataPdu::SaveSessionInfo(pdu) if matches!(
+            &pdu.info_data,
+            InfoData::LogonExtended(info) if info.auto_reconnect.is_some()
+        )
+    )
+}
+
 /// Uma sessão RDP estabelecida. Soltar fecha a conexão.
 struct Cliente {
     enviar: mpsc::UnboundedSender<[u8; 4]>,
     /// O motivo enviado pelo servidor, quando ele fecha a conexão.
     fim: oneshot::Receiver<Option<ErrorInfo>>,
+    /// Vira `true` quando chega o cookie de reconexão.
+    cookie: watch::Receiver<bool>,
 }
 
 impl Cliente {
@@ -169,6 +192,7 @@ impl Cliente {
 
         let (enviar, mut pedidos) = mpsc::unbounded_channel::<[u8; 4]>();
         let (avisar, fim) = oneshot::channel();
+        let (recebeu_cookie, cookie) = watch::channel(false);
         tokio::spawn(async move {
             let mut motivo = None;
             loop {
@@ -182,12 +206,19 @@ impl Cliente {
                     lido = framed.read_pdu() => {
                         let Ok((_, bytes)) = lido else { break };
                         motivo = ler_motivo(&bytes).or(motivo);
+                        if e_cookie(&bytes) {
+                            recebeu_cookie.send_replace(true);
+                        }
                     }
                 }
             }
             let _ = avisar.send(motivo);
         });
-        Ok(Self { enviar, fim })
+        Ok(Self {
+            enviar,
+            fim,
+            cookie,
+        })
     }
 
     fn digitar(&self, bytes: [u8; 4]) {
@@ -348,6 +379,11 @@ async fn so_quem_autentica_assume_a_sessao() {
     let mut antigo = Cliente::conectar(&ambiente, SENHA).await.expect("antigo");
     ambiente.esperar("ws_aberto", 1).await;
     antigo.conferir(&ambiente).await;
+    // Sem o cookie, o cliente não volta sozinho depois de uma queda de rede.
+    tokio::time::timeout(PRAZO, antigo.cookie.wait_for(|c| *c))
+        .await
+        .expect("sem cookie de reconexão")
+        .unwrap();
 
     // Um estranho calado e outro com a senha errada não derrubam ninguém.
     let mut calado = ambiente.tcp().await;

@@ -11,11 +11,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::os::fd::RawFd;
+use std::net::{Shutdown, SocketAddr};
+use std::os::fd::{BorrowedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+
+use socket2::SockRef;
+use tracing::debug;
 
 const CHANGE_CIPHER_SPEC: u8 = 20;
 const ALERTA: u8 = 21;
@@ -153,6 +156,25 @@ impl Trafego {
     /// Chamado antes de o socket ser fechado.
     pub(crate) fn desligar(&self) {
         *self.socket() = None;
+    }
+
+    /// Aborta a conexão, sem despedida: o que ainda não saiu é descartado e o
+    /// cliente, se a rede voltar, vê a conexão cair. `false` se já não há
+    /// socket.
+    pub fn abortar(&self) -> bool {
+        // O cadeado fica preso: o socket não fecha (nem o número é reusado) no meio.
+        let socket = self.socket();
+        let Some(fd) = *socket else { return false };
+        // SAFETY: quem ligou o socket só o fecha depois de `desligar`, que
+        // espera este cadeado.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        let socket = SockRef::from(&fd);
+        // Com espera zero, o fechamento descarta a fila e manda um RST.
+        if let Err(erro) = socket.set_linger(Some(Duration::ZERO)) {
+            debug!(%erro, "não foi possível ligar SO_LINGER");
+        }
+        // Acorda as leituras e escritas paradas, e o IronRDP encerra a sessão.
+        socket.shutdown(Shutdown::Both).is_ok()
     }
 
     /// Há quanto tempo o TCP não recebe nem uma confirmação do cliente.
